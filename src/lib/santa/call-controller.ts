@@ -1,9 +1,20 @@
-"use strict";
+// Ported from the original Santa Call browser script. Runs only in the browser.
+/* eslint-disable */
+// @ts-nocheck
+import type { Turn } from "./storybook";
+import { englishVoices, isMaleVoice, maleFirst, pickVoice, pitchFor } from "./voices";
 
-const el = (id) => document.getElementById(id);
-const greeting = "Hello there children. What would you like for Christmas?";
+type Talk = (data: { text: string; history: Turn[] }) => Promise<{ text: string; mode: string }>;
+type Speak = (data: { text: string }) => Promise<{ audio: string; mode: string }>;
+
+export function startSantaCall(root: HTMLElement, talk: Talk, speak?: Speak): () => void {
+const el = (id) => root.querySelector(`[data-id="${id}"]`);
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const synth = window.speechSynthesis;
+let frame = 0;
+const ac = new AbortController();
+const on = (target, type, fn, opts) => target.addEventListener(type, fn, { ...(opts || {}), signal: ac.signal });
+const greeting = "Hello there children. What would you like for Christmas?";
 const speechPack = { langs: ["en-US"], processLocally: true, quality: "dictation" };
 const hasOfflineMic = Boolean(Recognition?.available && Recognition?.install &&
   "processLocally" in Recognition.prototype);
@@ -14,11 +25,23 @@ let state = "ready";
 let recognized;
 let request;
 let utterance;
+let audioEl: HTMLAudioElement | null = null;
 let greetingPlayed = false;
 let openingTried = false;
 let wordTime = 0;
 let speakingAt = null;
 let micSetupRunning = false;
+const VOICE_KEY = "santa-call-voice";
+// null = never chosen (auto-pick a male voice), "" = Automatic, otherwise a voiceURI.
+let voiceChoice = storedVoice();
+
+function storedVoice() {
+  try { return localStorage.getItem(VOICE_KEY); } catch { return null; }
+}
+
+function rememberVoice(value) {
+  try { localStorage.setItem(VOICE_KEY, value); } catch { /* storage may be blocked */ }
+}
 
 function setState(next, label, hint) {
   state = next;
@@ -40,20 +63,31 @@ function setState(next, label, hint) {
 }
 
 function voices() {
-  return (synth?.getVoices() || []).filter((voice) => voice.localService && /^en(?:-|_)/i.test(voice.lang));
+  return maleFirst(englishVoices(synth?.getVoices() || []));
 }
 
 function updateVoices() {
   const picker = el("voice");
-  const selection = picker.value;
+  const current = picker.value;
+  const available = voices();
   picker.length = 1;
-  for (const voice of voices()) picker.add(new Option(voice.name, voice.voiceURI));
-  picker.value = Array.from(picker.options).some((option) => option.value === selection) ? selection : "";
+  for (const voice of available) picker.add(new Option(voice.name, voice.voiceURI));
+  const wanted = current || (voiceChoice === null ? "" : voiceChoice);
+  picker.value = available.some((voice) => voice.voiceURI === wanted)
+    ? wanted
+    : (voiceChoice === "" ? "" : available.find(isMaleVoice)?.voiceURI ?? "");
 }
 
 function stopSpeech() {
   utterance = undefined;
   speakingAt = null;
+  if (audioEl) {
+    const previous = audioEl;
+    audioEl = null;
+    previous.onended = null;
+    previous.onerror = null;
+    previous.pause();
+  }
   synth?.cancel();
 }
 
@@ -61,9 +95,7 @@ function say(text, finished) {
   stopSpeech();
   el("caption").textContent = text;
   const localVoices = voices();
-  const voice = localVoices.find((candidate) => candidate.voiceURI === el("voice").value) ||
-    localVoices.find((candidate) => /david|george|mark|guy|daniel|fred/i.test(candidate.name)) ||
-    localVoices.find((candidate) => /^en[-_]us/i.test(candidate.lang)) || localVoices[0];
+  const voice = pickVoice(localVoices, el("voice").value);
   if (!voice || !window.SpeechSynthesisUtterance) {
     finished(false);
     return;
@@ -74,7 +106,7 @@ function say(text, finished) {
   line.voice = voice;
   line.lang = voice.lang;
   line.rate = 0.86;
-  line.pitch = 0.86;
+  line.pitch = pitchFor(voice);
   line.onstart = () => {
     if (utterance !== line) return;
     wordTime = speakingAt = performance.now();
@@ -128,8 +160,8 @@ function openOfflineMic() {
     if (!clear()) return;
     const message = {
       "no-speech": "Santa didn’t catch that. Try again or type a reply.",
-      "not-allowed": "Allow microphone access in Chrome and Windows, then try again.",
-      "service-not-allowed": "Offline speech is unavailable here. Try current desktop Chrome or type a reply.",
+      "not-allowed": "Allow microphone access in your browser, then try again.",
+      "service-not-allowed": "Offline speech is unavailable here. Try desktop Chrome or type a reply.",
       "language-not-supported": "Open For grown-ups to set up the offline microphone.",
       "audio-capture": "Connect a microphone or check your Windows input settings.",
     }[event.error] || "The microphone couldn’t start. Try again or type a reply.";
@@ -178,36 +210,51 @@ async function send(raw) {
   el("heard").hidden = false;
   setState("thinking", "Santa is thinking", "Give Santa a moment…");
   try {
-    const response = await fetch("/api/talk", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text, history }),
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error("The server couldn’t answer.");
-    const reply = await response.json();
+    const reply = await talk({ text, history: [...history] });
     if (current !== session) return;
     history.push({ role: "user", content: text }, { role: "assistant", content: reply.text });
     if (history.length > 8) history.splice(0, history.length - 8);
-    if (reply.mode === "storybook") el("model-state").textContent = "Storybook reply. Check that Ollama is running with the downloaded model.";
+    if (reply.mode === "storybook") el("model-state").textContent = "Storybook reply. Santa’s AI helper was busy, so a built-in answer was used.";
     speakOnCall(reply.text);
   } catch {
-    if (current === session) setState("waiting", "Your turn", "Couldn’t reach Santa’s local app. Try again.");
+    if (current === session) setState("waiting", "Your turn", "Couldn’t reach Santa. Check your internet connection and try again.");
   } finally {
     if (request === controller) request = undefined;
   }
 }
 
+function playAI(text, finished) {
+  if (!speak) { finished(false); return; }
+  const current = session;
+  void speak({ text }).then((result) => {
+    if (current !== session) return;
+    if (!result || !result.audio) { finished(false); return; }
+    const audio = new Audio("data:audio/mpeg;base64," + result.audio);
+    audioEl = audio;
+    el("caption").textContent = text;
+    el("ai-credit").hidden = false;
+    audio.onplay = () => { wordTime = speakingAt = performance.now(); };
+    audio.ontimeupdate = () => { if (audioEl === audio) wordTime = performance.now(); };
+    audio.onended = () => { if (audioEl !== audio) return; audioEl = null; speakingAt = null; finished(true); };
+    audio.onerror = () => { if (audioEl !== audio) return; audioEl = null; speakingAt = null; finished(false); };
+    audio.play().catch(() => { if (audioEl !== audio) return; audioEl = null; speakingAt = null; finished(false); });
+  }).catch(() => { if (current === session) finished(false); });
+}
+
 function speakOnCall(text) {
   const current = session;
   setState("speaking", "Santa is speaking", "Your microphone is off while Santa talks.");
-  say(text, (played) => {
+  playAI(text, (played) => {
     if (current !== session) return;
-    if (!played) {
-      setState("waiting", "Your turn", "Santa’s reply is above. Check your local voice in For grown-ups, or continue with the mic or keyboard.");
-      return;
-    }
-    void listen();
+    if (played) { void listen(); return; }
+    say(text, (spoken) => {
+      if (current !== session) return;
+      if (!spoken) {
+        setState("waiting", "Your turn", "Santa’s reply is above. Check your local voice in For grown-ups, or continue with the mic or keyboard.");
+        return;
+      }
+      void listen();
+    });
   });
 }
 
@@ -223,11 +270,12 @@ function endCall() {
   el("heard").textContent = "";
   el("message").value = "";
   el("caption").textContent = "Merry Christmas!";
+  el("ai-credit").hidden = true;
   setState("ready", "Call ended", "Start another call whenever you’re ready.");
   el("call").focus();
 }
 
-el("call").addEventListener("click", () => {
+on(el("call"), "click", () => {
   if (active) {
     void listen();
     return;
@@ -237,8 +285,8 @@ el("call").addEventListener("click", () => {
   if (greetingPlayed) void listen();
   else speakOnCall(greeting);
 });
-el("stop").addEventListener("click", endCall);
-el("chat").addEventListener("submit", (event) => {
+on(el("stop"), "click", endCall);
+on(el("chat"), "submit", (event) => {
   event.preventDefault();
   const text = el("message").value;
   if (text.trim()) {
@@ -246,7 +294,11 @@ el("chat").addEventListener("submit", (event) => {
     void send(text);
   }
 });
-el("fullscreen").addEventListener("click", async () => {
+on(el("voice"), "change", () => {
+  voiceChoice = el("voice").value;
+  rememberVoice(voiceChoice);
+});
+on(el("fullscreen"), "click", async () => {
   try {
     if (document.fullscreenElement) await document.exitFullscreen();
     else await document.documentElement.requestFullscreen();
@@ -254,23 +306,11 @@ el("fullscreen").addEventListener("click", async () => {
     el("hint").textContent = "Use F11 for full screen.";
   }
 });
-document.addEventListener("fullscreenchange", () => {
+on(document, "fullscreenchange", () => {
   el("fullscreen").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen";
 });
 
-async function modelStatus() {
-  try {
-    const status = await fetch("/api/status").then((response) => response.json());
-    el("model-state").textContent = status.ready
-      ? `Local AI model ready (${status.model}).`
-      : `Storybook mode. For open-ended replies, install Ollama and run ollama pull ${status.model}.`;
-  } catch {
-    el("model-state").textContent = "The local Santa app couldn’t be reached.";
-  }
-}
-el("setup").addEventListener("toggle", () => { if (el("setup").open) void modelStatus(); });
-
-el("mic-setup").addEventListener("click", async () => {
+on(el("mic-setup"), "click", async () => {
   if (!hasOfflineMic) {
     el("hint").textContent = "Offline microphone setup needs a supported desktop Chrome version. You can type replies.";
     return;
@@ -313,12 +353,10 @@ function tryOpeningGreeting() {
 }
 
 updateVoices();
-if (synth) synth.addEventListener("voiceschanged", () => {
+if (synth) on(synth, "voiceschanged", () => {
   updateVoices();
   if (document.readyState === "complete") tryOpeningGreeting();
 });
-window.addEventListener("load", tryOpeningGreeting, { once: true });
-void modelStatus();
 
 const portrait = el("portrait");
 const canvas = el("avatar");
@@ -361,7 +399,18 @@ function animate(now) {
       context.drawImage(patch, 639, 506);
     }
   }
-  requestAnimationFrame(animate);
+  frame = requestAnimationFrame(animate);
 }
 canvas.hidden = true;
-if (!matchMedia("(prefers-reduced-motion: reduce)").matches) requestAnimationFrame(animate);
+if (!matchMedia("(prefers-reduced-motion: reduce)").matches) frame = requestAnimationFrame(animate);
+
+if (document.readyState === "complete") setTimeout(tryOpeningGreeting, 0);
+else on(window, "load", tryOpeningGreeting, { once: true });
+return () => {
+  ac.abort();
+  cancelAnimationFrame(frame);
+  session++;
+  discardMic();
+  stopSpeech();
+};
+}

@@ -1,0 +1,51 @@
+[
+ {
+  "capability": "code",
+  "source": "web/index.html, santa.js, santa.css, santa.py",
+  "outcome": "migrate to TanStack Start",
+  "status": "verified",
+  "next_action": "none"
+ },
+ {
+  "capability": "schema/records/auth",
+  "source": "none (no database, no users)",
+  "outcome": "not applicable",
+  "status": "verified",
+  "next_action": "none"
+ },
+ {
+  "capability": "AI replies",
+  "source": "local Ollama gemma3",
+  "outcome": "replace with Lovable AI Gateway server function; storybook fallback kept",
+  "status": "verified",
+  "next_action": "none"
+ },
+ {
+  "capability": "notes",
+  "source": "north-pole-notes.json, family-notes.json",
+  "outcome": "bundle in app",
+  "status": "verified",
+  "next_action": "none"
+ },
+ {
+  "capability": "speech",
+  "source": "browser SpeechRecognition + speechSynthesis",
+  "outcome": "keep in browser",
+  "status": "pending",
+  "next_action": "grown-up tries the microphone and voice in Chrome"
+ },
+ {
+  "capability": "assets",
+  "source": "web/santa.webp",
+  "outcome": "Lovable asset",
+  "status": "verified",
+  "next_action": "none"
+ },
+ {
+  "capability": "secrets",
+  "source": "SANTA_MODEL env (not a secret)",
+  "outcome": "not needed",
+  "status": "verified",
+  "next_action": "none"
+ }
+]
