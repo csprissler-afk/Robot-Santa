@@ -1,5 +1,7 @@
 # Lovable import validation
 
+> Historical baseline validation. Native Vite configuration loading now allows tests and the Cloudflare production build to pass; current evidence is in [commercial development](commercial-development.md).
+
 ## Verified
 
 - All 95 text files were read from Lovable commit `b4062093e75f0d714c80844a3dcb7689b53b3511` and copied without content changes.
@@ -34,3 +36,4 @@ npm run dev
 The original `bun.lock` is retained for environments using Bun. The package scripts depend on the Lovable Vite preset. Live AI/ElevenLabs use the existing server-side Lovable gateway configuration; copying this repository does not provision those credentials. Without provider access, the original storybook and browser-voice fallbacks apply.
 
 The current browser microphone path needs local SpeechRecognition support; typed input remains available. Mobile STT, Cloudflare production configuration and commercial controls are future milestones in [the implementation plan](implementation-plan.md).
+

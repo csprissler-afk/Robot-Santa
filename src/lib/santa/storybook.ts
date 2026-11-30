@@ -1,10 +1,10 @@
 import northPole from "./north-pole-notes.json";
-import family from "./family-notes.json";
 
 export type Note = { keywords: string[]; fact: string };
 export type Turn = { role: "user" | "assistant"; content: string };
 
-export const notes: Note[] = [...(northPole as Note[]), ...(family as Note[])];
+// Private family files are deliberately excluded from both server and browser bundles.
+export const notes: Note[] = [...(northPole as Note[])];
 
 export function tokens(text: string): Set<string> {
   return new Set(text.toLowerCase().match(/[a-z0-9]+/g) ?? []);

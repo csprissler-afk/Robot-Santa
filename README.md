@@ -1,4 +1,10 @@
-# Welcome to your Lovable project
+# Santa Call — commercial development
+
+This is the existing Project Revival Voyage application, extended on the commercial development branch. The published Lovable app is preserved. Start with [development instructions](docs/commercial-development.md), [secure service setup](docs/external-service-setup.md), [cost report](docs/cost-report.md), and [roadmap](roadmap.md).
+
+For a local demo, run `npm run dev:api` in one terminal, then `npm run build` and `npm run preview:local` in another. Open `http://localhost:8080`. Mock mode makes no payments, paid generations or external email deliveries.
+
+## Original Lovable project instructions
 
 This project was built with [Lovable](https://lovable.dev).
 

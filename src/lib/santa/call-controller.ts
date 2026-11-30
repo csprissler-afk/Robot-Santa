@@ -3,18 +3,20 @@
 // @ts-nocheck
 import type { Turn } from "./storybook";
 import { englishVoices, isMaleVoice, maleFirst, pickVoice, pitchFor } from "./voices";
+import { GREETING, SilenceClock, conversationPhase } from "./experience";
 
 type Talk = (data: { text: string; history: Turn[] }) => Promise<{ text: string; mode: string }>;
 type Speak = (data: { text: string }) => Promise<{ audio: string; mode: string }>;
 
-export function startSantaCall(root: HTMLElement, talk: Talk, speak?: Speak): () => void {
+export type CallOptions = { startedAt?: number | null; duration?: number; silence?: number; onBegin?: () => Promise<{ startedAt: number; duration: number }>; onEnd?: () => void; onTick?: () => void };
+export function startSantaCall(root: HTMLElement, talk: Talk, speak?: Speak, options: CallOptions = {}): () => void {
 const el = (id) => root.querySelector(`[data-id="${id}"]`);
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const synth = window.speechSynthesis;
 let frame = 0;
 const ac = new AbortController();
 const on = (target, type, fn, opts) => target.addEventListener(type, fn, { ...(opts || {}), signal: ac.signal });
-const greeting = "Hello there children. What would you like for Christmas?";
+const greeting = GREETING;
 const speechPack = { langs: ["en-US"], processLocally: true, quality: "dictation" };
 const hasOfflineMic = Boolean(Recognition?.available && Recognition?.install &&
   "processLocally" in Recognition.prototype);
@@ -31,6 +33,32 @@ let openingTried = false;
 let wordTime = 0;
 let speakingAt = null;
 let micSetupRunning = false;
+let startedAt = options.startedAt ?? null;
+let duration = options.duration ?? 180;
+let beginning = false;
+let childSpeaking = false;
+let processing = false;
+let micRestarting = false;
+let speechGeneration = 0;
+const silence = new SilenceClock((options.silence ?? 6) * 1000);
+let lastHeartbeat = 0;
+function speechBegan() {
+  if (startedAt !== null || beginning || !active) return;
+  beginning = true;
+  startedAt = Date.now();
+  if (options.onBegin) void options.onBegin().then((result) => {
+    startedAt = Math.min(startedAt, result.startedAt); duration = result.duration;
+  }).catch(() => { stopSpeech(); discardMic(); active = false; setState("waiting", "Visit paused", "Ask your grown-up to reconnect your visit."); });
+}
+const clock = setInterval(() => {
+  if (!active) return;
+  const now = Date.now();
+  if (startedAt !== null && conversationPhase(startedAt, now, duration).ended) { endCall(); return; }
+  if (now - lastHeartbeat >= 5000) { lastHeartbeat = now; options.onTick?.(); }
+  if (micRestarting) return;
+  if (silence.update(now, { listening: state === "listening", childSpeaking, processing,
+    santaSpeaking: state === "speaking", generating: state === "thinking", micAvailable: Boolean(recognized), ending: !active })) void send("", true);
+}, 200);
 const VOICE_KEY = "santa-call-voice";
 // null = never chosen (auto-pick a male voice), "" = Automatic, otherwise a voiceURI.
 let voiceChoice = storedVoice();
@@ -58,8 +86,8 @@ function setState(next, label, hint) {
     ["preparing", "thinking", "speaking", "listening"].includes(next);
   el("stop").hidden = !active;
   el("chat").hidden = !active;
-  el("message").disabled = next === "thinking";
-  el("chat").querySelector("button").disabled = next === "thinking";
+  el("message").disabled = ["thinking", "speaking", "preparing"].includes(next);
+  el("chat").querySelector("button").disabled = ["thinking", "speaking", "preparing"].includes(next);
 }
 
 function voices() {
@@ -79,6 +107,7 @@ function updateVoices() {
 }
 
 function stopSpeech() {
+  speechGeneration++;
   utterance = undefined;
   speakingAt = null;
   if (audioEl) {
@@ -109,6 +138,7 @@ function say(text, finished) {
   line.pitch = pitchFor(voice);
   line.onstart = () => {
     if (utterance !== line) return;
+    speechBegan();
     wordTime = speakingAt = performance.now();
   };
   line.onboundary = () => { if (utterance === line) wordTime = performance.now(); };
@@ -130,14 +160,15 @@ function say(text, finished) {
 }
 
 function discardMic() {
+  silence.reset(); childSpeaking = false; processing = false; micRestarting = false;
   if (!recognized) return;
   const previous = recognized;
   recognized = undefined;
   previous.abort();
 }
 
-function openOfflineMic() {
-  discardMic();
+function openOfflineMic(restarting = false) {
+  if (!restarting) discardMic();
   const listener = new Recognition();
   recognized = listener;
   listener.lang = "en-US";
@@ -151,13 +182,23 @@ function openOfflineMic() {
     return true;
   };
   listener.onstart = () => {
+    micRestarting = false;
     if (recognized === listener) setState("listening", "Santa is listening", "Say what you’d like or ask Santa a question.");
   };
+  listener.onspeechstart = () => { if (recognized === listener) { childSpeaking = true; processing = false; silence.reset(); } };
+  listener.onspeechend = () => { if (recognized === listener) { childSpeaking = false; processing = true; silence.reset(); } };
   listener.onresult = (event) => {
+    childSpeaking = false; processing = false; silence.reset();
     if (clear()) void send(event.results[event.resultIndex][0].transcript);
   };
   listener.onerror = (event) => {
     if (!clear()) return;
+    if (event.error === "no-speech" && active && !childSpeaking && !processing) {
+      micRestarting = true;
+      setTimeout(() => { if (active && state === "listening") openOfflineMic(true); }, 100);
+      return;
+    }
+    silence.reset(); childSpeaking = false; processing = false; micRestarting = false;
     const message = {
       "no-speech": "Santa didn’t catch that. Try again or type a reply.",
       "not-allowed": "Allow microphone access in your browser, then try again.",
@@ -168,7 +209,10 @@ function openOfflineMic() {
     setState("waiting", "Your turn", message);
   };
   listener.onend = () => {
-    if (clear()) setState("waiting", "Your turn", "Click Talk to Santa to use the mic again, or type a reply.");
+    if (clear() && active) {
+      childSpeaking = false; processing = false; micRestarting = true;
+      setTimeout(() => { if (active && state === "listening") openOfflineMic(true); }, 100);
+    }
   };
   try {
     listener.start();
@@ -198,21 +242,23 @@ async function listen() {
   }
 }
 
-async function send(raw) {
+async function send(raw, continuation = false) {
   const text = raw.trim().slice(0, 350);
-  if (!active || !text || state === "thinking") return;
+  if (!active || (!text && !continuation) || ["thinking", "speaking"].includes(state)) return;
+  if (startedAt !== null && conversationPhase(startedAt, Date.now(), duration).ended) { endCall(); return; }
   discardMic();
   stopSpeech();
   const current = session;
   const controller = new AbortController();
   request = controller;
   el("heard").textContent = "You said: " + text;
-  el("heard").hidden = false;
+  el("heard").hidden = continuation;
   setState("thinking", "Santa is thinking", "Give Santa a moment…");
   try {
-    const reply = await talk({ text, history: [...history] });
+    const reply = await talk({ text, history: [...history], continuation });
     if (current !== session) return;
-    history.push({ role: "user", content: text }, { role: "assistant", content: reply.text });
+    if (!continuation) history.push({ role: "user", content: text });
+    history.push({ role: "assistant", content: reply.text });
     if (history.length > 8) history.splice(0, history.length - 8);
     if (reply.mode === "storybook") el("model-state").textContent = "Storybook reply. Santa’s AI helper was busy, so a built-in answer was used.";
     speakOnCall(reply.text);
@@ -226,14 +272,15 @@ async function send(raw) {
 function playAI(text, finished) {
   if (!speak) { finished(false); return; }
   const current = session;
+  const generation = speechGeneration;
   void speak({ text }).then((result) => {
-    if (current !== session) return;
+    if (current !== session || generation !== speechGeneration) return;
     if (!result || !result.audio) { finished(false); return; }
     const audio = new Audio("data:audio/mpeg;base64," + result.audio);
     audioEl = audio;
     el("caption").textContent = text;
     el("ai-credit").hidden = false;
-    audio.onplay = () => { wordTime = speakingAt = performance.now(); };
+    audio.onplay = () => { speechBegan(); wordTime = speakingAt = performance.now(); };
     audio.ontimeupdate = () => { if (audioEl === audio) wordTime = performance.now(); };
     audio.onended = () => { if (audioEl !== audio) return; audioEl = null; speakingAt = null; finished(true); };
     audio.onerror = () => { if (audioEl !== audio) return; audioEl = null; speakingAt = null; finished(false); };
@@ -242,6 +289,8 @@ function playAI(text, finished) {
 }
 
 function speakOnCall(text) {
+  discardMic();
+  stopSpeech();
   const current = session;
   setState("speaking", "Santa is speaking", "Your microphone is off while Santa talks.");
   playAI(text, (played) => {
@@ -250,6 +299,7 @@ function speakOnCall(text) {
     say(text, (spoken) => {
       if (current !== session) return;
       if (!spoken) {
+        speechBegan();
         setState("waiting", "Your turn", "Santa’s reply is above. Check your local voice in For grown-ups, or continue with the mic or keyboard.");
         return;
       }
@@ -273,6 +323,7 @@ function endCall() {
   el("ai-credit").hidden = true;
   setState("ready", "Call ended", "Start another call whenever you’re ready.");
   el("call").focus();
+  options.onEnd?.();
 }
 
 on(el("call"), "click", () => {
@@ -282,7 +333,7 @@ on(el("call"), "click", () => {
   }
   session++;
   active = true;
-  if (greetingPlayed) void listen();
+  if (startedAt !== null) void listen();
   else speakOnCall(greeting);
 });
 on(el("stop"), "click", endCall);
@@ -355,7 +406,6 @@ function tryOpeningGreeting() {
 updateVoices();
 if (synth) on(synth, "voiceschanged", () => {
   updateVoices();
-  if (document.readyState === "complete") tryOpeningGreeting();
 });
 
 const portrait = el("portrait");
@@ -404,9 +454,9 @@ function animate(now) {
 canvas.hidden = true;
 if (!matchMedia("(prefers-reduced-motion: reduce)").matches) frame = requestAnimationFrame(animate);
 
-if (document.readyState === "complete") setTimeout(tryOpeningGreeting, 0);
-else on(window, "load", tryOpeningGreeting, { once: true });
+// A paid greeting begins only after the parent/child presses Start call.
 return () => {
+  clearInterval(clock);
   ac.abort();
   cancelAnimationFrame(frame);
   session++;

@@ -1,5 +1,7 @@
 # Commercial Santa implementation plan
 
+> Original plan retained for provenance. See the root [roadmap](../roadmap.md) for completed work, current integration boundaries and remaining launch requirements.
+
 This plan expands the imported Lovable application. It does not replace its Santa character, artwork, layout or animations. The import is a separate preservation milestone; the following work is not yet implemented.
 
 ## Milestone 0 — Verified baseline
@@ -47,3 +49,4 @@ Document local development, deployment, configuration, administration and launch
 ## Acceptance gates
 
 Each milestone must keep the restored Santa experience working, add relevant automated tests, keep secrets out of source and browser bundles, and update deployment/operations documentation. Production payments and live generation remain disabled until authorization, privacy, safety, cost and recovery controls have been verified.
+

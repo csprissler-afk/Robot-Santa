@@ -1,5 +1,7 @@
 # Existing application assessment
 
+> Historical import assessment. The November 29 commercial changes and current verification are documented in [commercial development](commercial-development.md); the limitations below describe the original baseline.
+
 ## Source and preservation
 
 The baseline is [Project Revival Voyage](https://lovable.dev/projects/37e912d4-037c-4cec-9ece-49bf9dd8a98c), Lovable commit `b4062093e75f0d714c80844a3dcb7689b53b3511`, exported on 2026-11-28.
@@ -56,3 +58,4 @@ Retain the existing React experience. First validate the existing preset's Cloud
 Add D1 migrations for separate payment, conversation, media and delivery state; private R2 bindings; Workflows/Queues; server-only provider secrets; retention jobs; and deployment configuration on the development branch. Preserve a working baseline at each milestone.
 
 See [the implementation plan](implementation-plan.md).
+

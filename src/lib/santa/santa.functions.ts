@@ -13,10 +13,16 @@ const input = z.object({
 
 export const talkToSanta = createServerFn({ method: "POST" })
   .inputValidator((d) => input.parse(d))
-  .handler(async ({ data }) => santaReply(data.text, data.history));
+  .handler(async ({ data }) => {
+    if (process.env['ENABLE_LEGACY_UNMETERED_DEMO'] !== "true") throw new Error("Use an authorized Santa experience");
+    return santaReply(data.text, data.history);
+  });
 
 const voiceInput = z.object({ text: z.string().trim().min(1).transform((s) => s.slice(0, 500)) });
 
 export const speakSantaVoice = createServerFn({ method: "POST" })
   .inputValidator((d) => voiceInput.parse(d))
-  .handler(async ({ data }) => santaAudio(data.text));
+  .handler(async ({ data }) => {
+    if (process.env['ENABLE_LEGACY_UNMETERED_DEMO'] !== "true") throw new Error("Use an authorized Santa experience");
+    return santaAudio(data.text);
+  });

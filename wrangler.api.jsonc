@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "santa-call-api-staging",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "observability": { "enabled": false },
+  "vars": {
+    "APP_MODE": "mock",
+    "ALLOW_MOCK": "true",
+    "APP_ORIGIN": "https://REPLACE_WITH_STAGING_DOMAIN",
+    "PAYMENTS_ENABLED": "false",
+    "LAUNCH_APPROVED": "false",
+    "LIVE_TESTING": "false",
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "santa-call-staging",
+      "database_id": "REPLACE_WITH_EXISTING_OR_APPROVED_D1_ID",
+      "migrations_dir": "migrations",
+    },
+  ],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "REPLACE_WITH_PRIVATE_R2_BUCKET" }],
+  "queues": {
+    "producers": [{ "binding": "JOBS", "queue": "santa-call-jobs-staging" }],
+    "consumers": [
+      {
+        "queue": "santa-call-jobs-staging",
+        "max_batch_size": 5,
+        "max_retries": 3,
+        "dead_letter_queue": "santa-call-dead-letter-staging",
+      },
+    ],
+  },
+  "triggers": { "crons": ["* * * * *"] },
+}

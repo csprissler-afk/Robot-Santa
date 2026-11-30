@@ -1,0 +1,13 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "santa-call-web-staging",
+  "main": ".output/server/index.mjs",
+  "compatibility_date": "2026-11-29",
+  "compatibility_flags": ["nodejs_compat"],
+  "no_bundle": true,
+  "rules": [{ "type": "ESModule", "globs": ["**/*.mjs", "**/*.js"] }],
+  "assets": { "binding": "ASSETS", "directory": ".output/public" },
+  "workers_dev": false,
+  "observability": { "enabled": false },
+  "vars": { "ENABLE_LEGACY_UNMETERED_DEMO": "false" },
+}

@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { SantaCall } from "@/components/SantaCall";
+import { CommercialSanta } from "@/components/CommercialSanta";
 
 export const Route = createFileRoute("/")({
   head: () => ({
@@ -16,5 +16,5 @@ export const Route = createFileRoute("/")({
 });
 
 function Index() {
-  return <SantaCall />;
+  return <CommercialSanta />;
 }

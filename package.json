@@ -4,13 +4,16 @@
   "sideEffects": false,
   "type": "module",
   "scripts": {
-    "dev": "vite dev",
-    "build": "vite build",
+    "dev": "vite dev --configLoader native --mode mock",
+    "dev:api": "node scripts/dev-api.mjs",
+    "preview:local": "node scripts/preview.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build --configLoader native",
     "build:dev": "vite build --mode development",
     "preview": "vite preview",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "test": "vitest run",
+    "test": "vitest run --configLoader native --pool threads",
     "test:watch": "vitest"
   },
   "overrides": {
