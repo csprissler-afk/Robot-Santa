@@ -43,7 +43,7 @@ Use two Workers under one staging domain:
 2. API Worker: `worker/index.ts`, configured by `wrangler.api.jsonc`; give it the more specific route `your-staging-domain/api/*` in the same zone. Bind D1, private R2, the job queue and dead-letter queue. Add the one-minute cron.
 3. Set `APP_ORIGIN` to the exact HTTPS origin, without trailing slash. Both Workers must resolve through that origin; do not add permissive CORS.
 4. Keep `APP_MODE=mock`, `PAYMENTS_ENABLED=false`, `LAUNCH_APPROVED=false`, `LIVE_TESTING=false` initially. Use `ALLOW_MOCK=true` only on staging. Protect staging with Access and exclude it from indexing.
-5. Apply D1 migrations locally first, then to approved staging. D1 batches and triggers provide atomic issuance/reservation and expense checks; see [D1 batch transaction documentation](https://developers.cloudflare.com/d1/worker-api/d1-database/).
+5. Apply D1 migrations locally first, then to approved staging, before deploying the API Worker. Include `0003_maintenance_progress.sql`, which stores recovery progress across cron runs. D1 batches and triggers provide atomic issuance/reservation and expense checks; see [D1 batch transaction documentation](https://developers.cloudflare.com/d1/worker-api/d1-database/).
 
 Commands to review and run **after resource approval**:
 

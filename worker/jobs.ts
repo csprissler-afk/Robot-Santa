@@ -1,7 +1,8 @@
 import { configuration, mockMode } from "./config";
 import { providers } from "./providers";
 import { failSession, getSession, reserveCost, tickSession } from "./service";
-import { recoveryLink, signedMedia } from "./security";
+import { signedMedia } from "./security";
+import { maintenanceBatch } from "./maintenance";
 import type { Env, Job, Purchase, Session } from "./types";
 import type { Gift } from "../src/lib/santa/experience";
 const escape = (s: string) =>
@@ -11,6 +12,11 @@ const escape = (s: string) =>
   );
 
 export async function processJob(env: Env, id: string) {
+  // Delayed Queue messages can outlive a parent's deletion request.
+  const currentSession = await env.DB.prepare("SELECT deleted_at FROM sessions WHERE id=?")
+    .bind(id)
+    .first<{ deleted_at: number | null }>();
+  if (!currentSession || currentSession.deleted_at !== null) return;
   const config = await configuration(env);
   const api = providers(env, config);
   const now = Date.now();
@@ -57,9 +63,12 @@ export async function processJob(env: Env, id: string) {
   try {
     if (job.state === "pending") {
       await reserveCost(env, id, `${id}:image`, "image", config.imageReserve);
-      await env.DB.prepare("UPDATE jobs SET state='image_submitting' WHERE session_id=?")
+      const submitting = await env.DB.prepare(
+        "UPDATE jobs SET state='image_submitting' WHERE session_id=? AND state='pending'",
+      )
         .bind(id)
         .run();
+      if (!submitting.meta.changes) return;
       const bytes = await api.image(gift);
       if (!(await api.moderate(bytes, "image"))) {
         await failSession(env, id, "image_review_failed");
@@ -80,12 +89,15 @@ export async function processJob(env: Env, id: string) {
       }
     } else if (job.state === "image_ready") {
       await reserveCost(env, id, `${id}:video`, "video", config.videoReserve);
-      await env.DB.prepare("UPDATE jobs SET state='video_submitting' WHERE session_id=?")
+      const submitting = await env.DB.prepare(
+        "UPDATE jobs SET state='video_submitting' WHERE session_id=? AND state='image_ready'",
+      )
         .bind(id)
         .run();
+      if (!submitting.meta.changes) return;
       const task = await api.submitVideo(await signedMedia(env, id, "image", 900), gift);
       await env.DB.prepare(
-        "UPDATE jobs SET state='video_pending',task_id=?,locked_until=0 WHERE session_id=?",
+        "UPDATE jobs SET state='video_pending',task_id=?,locked_until=0 WHERE session_id=? AND state='video_submitting'",
       )
         .bind(task, id)
         .run();
@@ -178,22 +190,33 @@ export async function deliverKeepsakes(env: Env, id: string) {
         ? "Your child saw a wrapped surprise; no particular contents were revealed or promised."
         : "Your child may expect something similar on Christmas morning. Please keep this in mind when planning your Christmas purchases.";
       html = `<p>Thank you for arranging a special visit with Santa${name ? ` for ${escape(name)}` : ""}!</p><p>${wish}</p><p><img src="${image}" width="640" alt="Workshop keepsake" /></p><p><a href="${video}">View and save workshop video</a></p><p><a href="${image}">Download photograph</a></p><p>${expectation}</p><p>Private links expire in 24 hours. Recover access on our website using your checkout email. Media is provisionally retained for ${config.retentionDays} days.</p><p>Merry Christmas from the North Pole!</p>`;
-      await env.DB.prepare("UPDATE jobs SET email_html=? WHERE session_id=? AND email_html IS NULL")
+      const saved = await env.DB.prepare(
+        "UPDATE jobs SET email_html=? WHERE session_id=? AND email_html IS NULL AND state='ready'",
+      )
         .bind(html, id)
         .run();
+      if (!saved.meta.changes) return;
     }
+    const active = await env.DB.prepare(
+      "SELECT j.session_id FROM jobs j JOIN sessions s ON s.id=j.session_id WHERE j.session_id=? AND j.state='ready' AND s.deleted_at IS NULL",
+    )
+      .bind(id)
+      .first();
+    if (!active) return;
     await providers(env, config).email(
       `keepsake/${id}`,
       purchase.email,
       "Your child's visit to Santa's workshop — Parents only",
       html,
     );
-    await env.DB.prepare("UPDATE jobs SET email_state=? WHERE session_id=?")
+    await env.DB.prepare("UPDATE jobs SET email_state=? WHERE session_id=? AND state='ready'")
       .bind(mockMode(env) ? "demo" : "sent", id)
       .run();
     await env.DB.prepare("UPDATE sessions SET setup='{}' WHERE id=?").bind(id).run();
   } catch {
-    await env.DB.prepare("UPDATE jobs SET email_state='retry',email_next_at=? WHERE session_id=?")
+    await env.DB.prepare(
+      "UPDATE jobs SET email_state='retry',email_next_at=? WHERE session_id=? AND state='ready'",
+    )
       .bind(Date.now() + 300000, id)
       .run();
   }
@@ -202,81 +225,134 @@ export async function deliverKeepsakes(env: Env, id: string) {
 export async function maintenance(env: Env) {
   const config = await configuration(env);
   const now = Date.now();
-  const sessions = await env.DB.prepare(
-    "SELECT * FROM sessions WHERE status IN ('conversation','workshop') LIMIT 100",
-  ).all<Session>();
-  for (const s of sessions.results) await tickSession(env, s);
-  const jobs = await env.DB.prepare(
-    "SELECT session_id FROM jobs WHERE state<>'failed' AND (state<>'ready' OR email_state NOT IN ('sent','demo','needs_review')) LIMIT 100",
-  ).all<{ session_id: string }>();
-  for (const job of jobs.results) await env.JOBS.send({ sessionId: job.session_id });
-  const mail = await env.DB.prepare(
-    "SELECT * FROM mail_outbox WHERE state='pending' AND next_at<=? AND attempts<4 LIMIT 50",
-  )
-    .bind(now)
-    .all<{ id: string; purchase_id: string; created_at: number }>();
-  for (const item of mail.results) {
-    if (now - item.created_at > 23 * 3600000) {
-      await env.DB.prepare("UPDATE mail_outbox SET state='needs_review' WHERE id=?")
-        .bind(item.id)
-        .run();
-      continue;
-    }
-    const lock = await env.DB.prepare(
-      "UPDATE mail_outbox SET next_at=?,attempts=attempts+1 WHERE id=? AND next_at<=? AND state='pending'",
-    )
-      .bind(now + 300000, item.id, now)
-      .run();
-    if (!lock.meta.changes) continue;
+  let failures = 0;
+  const attempt = async (operation: () => Promise<unknown>) => {
     try {
-      const p = await env.DB.prepare("SELECT * FROM purchases WHERE id=?")
-        .bind(item.purchase_id)
-        .first<Purchase>();
-      if (p) {
-        // Stable content for provider idempotency: recovery emails link to the recovery form.
-        await providers(env, config).email(
-          item.id,
-          p.email,
-          "Your Santa visits — Parents only",
-          `<p>Your Santa visits are ready.</p><p><a href="${env.APP_ORIGIN}">Open your parent area</a> and select Recover visits using this email address. A private access link will be sent to you.</p>`,
-        );
-      }
-      await env.DB.prepare("UPDATE mail_outbox SET state=? WHERE id=?")
-        .bind(mockMode(env) ? "demo" : "sent", item.id)
-        .run();
+      await operation();
     } catch {
-      /* Next cron retries within the bounded delivery window. */
+      // Continue unrelated recovery and cleanup; report a failed cron at the end.
+      // Do not log provider errors that may contain child details or private URLs.
+      failures++;
     }
-  }
-  const expired = await env.DB.prepare(
-    "SELECT id FROM sessions WHERE created_at<? AND deleted_at IS NULL LIMIT 100",
-  )
-    .bind(now - config.retentionDays * 86400000)
-    .all<{ id: string }>();
-  for (const s of expired.results) await deleteSession(env, s.id);
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM access_tokens WHERE expires_at<?").bind(now),
-    env.DB.prepare("DELETE FROM rate_limits WHERE expires_at<?").bind(now),
-    env.DB.prepare(
-      "UPDATE sessions SET last_reply=NULL WHERE started_at<? AND last_reply IS NOT NULL",
-    ).bind(now - 180000),
-    env.DB.prepare(
-      "UPDATE sessions SET turn_lock=NULL WHERE turn_locked_at<? AND turn_lock IS NOT NULL",
-    ).bind(now - 60000),
-  ]);
+  };
+  await attempt(async () => {
+    const sessions = await maintenanceBatch<Session>(
+      env,
+      "sessions",
+      (cursor) =>
+        env.DB.prepare(
+          "SELECT * FROM sessions WHERE status IN ('conversation','workshop') AND deleted_at IS NULL AND id>? ORDER BY id LIMIT 100",
+        ).bind(cursor),
+      (s) => s.id,
+    );
+    for (const s of sessions) await attempt(() => tickSession(env, s));
+  });
+  await attempt(async () => {
+    const jobs = await maintenanceBatch<{ session_id: string }>(
+      env,
+      "jobs",
+      (cursor) =>
+        env.DB.prepare(
+          "SELECT j.session_id FROM jobs j JOIN sessions s ON s.id=j.session_id WHERE s.deleted_at IS NULL AND j.state<>'failed' AND ((j.state<>'ready' AND j.locked_until<=?) OR (j.state='ready' AND s.status='complete' AND j.email_state NOT IN ('sent','demo','needs_review') AND j.email_next_at<=?)) AND j.session_id>? ORDER BY j.session_id LIMIT 100",
+        ).bind(now, now, cursor),
+      (j) => j.session_id,
+    );
+    for (const job of jobs) await attempt(() => env.JOBS.send({ sessionId: job.session_id }));
+  });
+  await attempt(async () => {
+    const mail = await maintenanceBatch<{
+      id: string;
+      purchase_id: string;
+      created_at: number;
+      attempts: number;
+    }>(
+      env,
+      "mail",
+      (cursor) =>
+        env.DB.prepare(
+          "SELECT * FROM mail_outbox WHERE state='pending' AND next_at<=? AND id>? ORDER BY id LIMIT 50",
+        ).bind(now, cursor),
+      (item) => item.id,
+    );
+    for (const item of mail)
+      await attempt(async () => {
+        if (item.attempts >= 4 || now - item.created_at > 23 * 3600000) {
+          await env.DB.prepare("UPDATE mail_outbox SET state='needs_review' WHERE id=?")
+            .bind(item.id)
+            .run();
+          return;
+        }
+        const lock = await env.DB.prepare(
+          "UPDATE mail_outbox SET next_at=?,attempts=attempts+1 WHERE id=? AND next_at<=? AND state='pending'",
+        )
+          .bind(now + 300000, item.id, now)
+          .run();
+        if (!lock.meta.changes) return;
+        try {
+          const p = await env.DB.prepare("SELECT * FROM purchases WHERE id=?")
+            .bind(item.purchase_id)
+            .first<Purchase>();
+          if (p) {
+            // Stable content for provider idempotency: recovery emails link to the recovery form.
+            await providers(env, config).email(
+              item.id,
+              p.email,
+              "Your Santa visits — Parents only",
+              `<p>Your Santa visits are ready.</p><p><a href="${env.APP_ORIGIN}">Open your parent area</a> and select Recover visits using this email address. A private access link will be sent to you.</p>`,
+            );
+          }
+          await env.DB.prepare("UPDATE mail_outbox SET state=? WHERE id=?")
+            .bind(mockMode(env) ? "demo" : "sent", item.id)
+            .run();
+        } catch {
+          /* Next cron retries within the bounded delivery window. */
+        }
+      });
+  });
+  await attempt(async () => {
+    const expired = await maintenanceBatch<{ id: string }>(
+      env,
+      "deletion",
+      (cursor) =>
+        env.DB.prepare(
+          "SELECT id FROM sessions WHERE ((created_at<? AND deleted_at IS NULL) OR (deleted_at IS NOT NULL AND EXISTS(SELECT 1 FROM jobs WHERE session_id=sessions.id))) AND id>? ORDER BY id LIMIT 100",
+        ).bind(now - config.retentionDays * 86400000, cursor),
+      (s) => s.id,
+    );
+    for (const s of expired) await attempt(() => deleteSession(env, s.id));
+  });
+  await attempt(() =>
+    env.DB.batch([
+      env.DB.prepare("DELETE FROM access_tokens WHERE expires_at<?").bind(now),
+      env.DB.prepare("DELETE FROM rate_limits WHERE expires_at<?").bind(now),
+      env.DB.prepare(
+        "UPDATE sessions SET last_reply=NULL WHERE started_at<? AND last_reply IS NOT NULL",
+      ).bind(now - 180000),
+      env.DB.prepare(
+        "UPDATE sessions SET turn_lock=NULL WHERE turn_locked_at<? AND turn_lock IS NOT NULL",
+      ).bind(now - 60000),
+    ]),
+  );
+  if (failures) throw new Error(`Maintenance completed with ${failures} recoverable failures`);
 }
 export async function deleteSession(env: Env, id: string) {
+  // Revoke access and stop every job state before touching storage. Keep the job
+  // as a cleanup receipt if storage fails, so cron can finish the deletion later.
+  await env.DB.batch([
+    env.DB.prepare(
+      "UPDATE sessions SET status=CASE WHEN status='complete' THEN status ELSE 'failed' END,ended_at=COALESCE(ended_at,?),setup='{}',gift=NULL,last_reply=NULL,deleted_at=COALESCE(deleted_at,?) WHERE id=?",
+    ).bind(Date.now(), Date.now(), id),
+    env.DB.prepare(
+      "UPDATE jobs SET state='failed',gift='{}',email_html=NULL,email_state='needs_review',error='parent_deleted',locked_until=0 WHERE session_id=?",
+    ).bind(id),
+  ]);
   const job = await env.DB.prepare("SELECT image_key,video_key FROM jobs WHERE session_id=?")
     .bind(id)
     .first<Job>();
-  await failSession(env, id, "parent_deleted");
-  if (job?.image_key) await env.MEDIA.delete(job.image_key);
-  if (job?.video_key) await env.MEDIA.delete(job.video_key);
+  const keys = new Set([`${id}/image.svg`, `${id}/image.png`, `${id}/video.mp4`]);
+  if (job?.image_key) keys.add(job.image_key);
+  if (job?.video_key) keys.add(job.video_key);
+  for (const key of keys) await env.MEDIA.delete(key);
   // Preserve anonymized credit/accounting events; remove all child details and media references.
-  await env.DB.batch([
-    env.DB.prepare("DELETE FROM jobs WHERE session_id=?").bind(id),
-    env.DB.prepare(
-      "UPDATE sessions SET setup='{}',gift=NULL,last_reply=NULL,deleted_at=? WHERE id=?",
-    ).bind(Date.now(), id),
-  ]);
+  await env.DB.prepare("DELETE FROM jobs WHERE session_id=?").bind(id).run();
 }

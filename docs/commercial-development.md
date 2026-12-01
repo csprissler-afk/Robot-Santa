@@ -60,3 +60,13 @@ The child sees conversation → waiting/transition → video → image → farew
 - Full/partial Stripe refund notifications freeze unused credits on the affected purchase. Partial refunds require operator review before remaining access is restored. No automatic monetary refunds are initiated by this application.
 
 See [setup and deployment](external-service-setup.md), [cost report](cost-report.md), and the root roadmap for the remaining work.
+
+## Background recovery update — 30 November 2026
+
+Migration `0003_maintenance_progress.sql` adds persistent recovery cursors and supporting indexes to the independent D1 database. Apply all migrations before running the updated API Worker; the local SQLite runner applies them automatically. No existing migration or Lovable-managed schema was changed.
+
+Cron processes up to 100 sessions, 100 due media jobs, 50 purchase emails and 100 deletions per pass. Each lane advances by ID and wraps independently. Progress survives Worker restarts; unfinished records on the first page cannot permanently exclude later visits. Progress is saved before processing, so interrupted work is revisited on a later rotation. An individual failure does not prevent other lanes or records from running; cron reports a sanitized failure count afterward. Active job leases and future email retry times are respected. Exhausted purchase emails move to operator review.
+
+Deletion now marks the visit inaccessible and scrubs child details before contacting R2. If storage cleanup fails, the failed job retains its storage references for cron to retry. Completed credits stay consumed; incomplete visits restore their credit. Late video submissions cannot revive the failed job, late video output is removed, and delayed queue messages for deleted visits finish without provider calls. Already submitted provider requests or emails cannot be recalled.
+
+Regression coverage includes 105-visit backlogs, cursor wrap and restart, a queue outage while email and deletion continue, due-time filtering, exhausted email retries, interrupted R2 deletion, and deletion during video submission/polling. These local SQLite and mock-provider checks do not substitute for deployed D1/Queue/R2 acceptance or measured recovery throughput.

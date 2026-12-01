@@ -13,7 +13,7 @@ import {
   reserveCost,
 } from "../../worker/service";
 import { processJob, maintenance, deleteSession } from "../../worker/jobs";
-import { hash, hmac, stripeEvent, parentCookie, token } from "../../worker/security";
+import { hash, hmac, stripeEvent, parentCookie, signedMedia, token } from "../../worker/security";
 import { identifyGift, surpriseGift } from "../lib/santa/experience";
 import type { Env, Session, Job } from "../../worker/types";
 import * as adapters from "../../worker/providers";
@@ -371,6 +371,189 @@ describe("asynchronous workshop", () => {
     });
   });
 });
+describe("background recovery and deletion", () => {
+  it("reaches no-gift visits beyond the first 100 after a worker restart", async () => {
+    for (let i = 0; i < 105; i++) {
+      const { session: s } = await session();
+      await beginSession(env, s);
+    }
+    now += 90000;
+    await maintenance(env);
+    expect((await db.prepare("SELECT * FROM jobs").all()).results).toHaveLength(100);
+    await maintenance({ ...env });
+    expect((await db.prepare("SELECT * FROM jobs").all()).results).toHaveLength(105);
+  });
+
+  it("rotates job recovery through a backlog even when the first page remains pending", async () => {
+    const ids = new Set<string>();
+    for (let i = 0; i < 105; i++) {
+      const { session: s } = await session();
+      const started = await beginSession(env, s);
+      await commitGift(env, started, surpriseGift());
+      ids.add(s.id);
+    }
+    const send = vi.mocked(env.JOBS.send);
+    send.mockClear();
+    await maintenance(env);
+    expect(send).toHaveBeenCalledTimes(100);
+    await maintenance({ ...env });
+    expect(send).toHaveBeenCalledTimes(105);
+    expect(new Set(send.mock.calls.map(([message]) => message.sessionId))).toEqual(ids);
+    send.mockClear();
+    await maintenance(env);
+    expect(send).toHaveBeenCalledTimes(100);
+  });
+
+  it("finishes email and cleanup work even if queue publication fails", async () => {
+    const { session: s } = await session();
+    const started = await beginSession(env, s);
+    await commitGift(env, started, surpriseGift());
+    const other = await session();
+    await commitGift(env, await beginSession(env, other.session), surpriseGift());
+    const expired = await session();
+    await db
+      .prepare("UPDATE sessions SET created_at=? WHERE id=?")
+      .bind(now - 31 * 86400000, expired.session.id)
+      .run();
+    await db
+      .prepare("INSERT INTO rate_limits VALUES('expired',1,?)")
+      .bind(now - 1)
+      .run();
+    const send = vi.mocked(env.JOBS.send);
+    send.mockClear();
+    send.mockRejectedValueOnce(new Error("queue unavailable"));
+    await expect(maintenance(env)).rejects.toThrow("recoverable failures");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(
+      (await db.prepare("SELECT * FROM mail_outbox WHERE state='pending'").all()).results,
+    ).toHaveLength(0);
+    expect(
+      (
+        await db
+          .prepare("SELECT deleted_at FROM sessions WHERE id=?")
+          .bind(expired.session.id)
+          .first()
+      ).deleted_at,
+    ).toBe(now);
+    expect((await db.prepare("SELECT * FROM rate_limits").all()).results).toHaveLength(0);
+  });
+
+  it("skips leased jobs and keepsake retries that are not yet due", async () => {
+    const { session: s } = await session();
+    const started = await beginSession(env, s);
+    await commitGift(env, started, surpriseGift());
+    await db
+      .prepare("UPDATE jobs SET locked_until=?")
+      .bind(now + 60000)
+      .run();
+    const send = vi.mocked(env.JOBS.send);
+    send.mockClear();
+    await maintenance(env);
+    expect(send).not.toHaveBeenCalled();
+    await db
+      .prepare("UPDATE jobs SET state='ready',email_state='retry',email_next_at=?")
+      .bind(now + 60000)
+      .run();
+    await db.prepare("UPDATE sessions SET status='complete'").run();
+    await maintenance(env);
+    expect(send).not.toHaveBeenCalled();
+    now += 60001;
+    await maintenance(env);
+    expect(send).toHaveBeenCalledWith({ sessionId: s.id });
+  });
+
+  it("moves exhausted purchase emails to review without a fifth send", async () => {
+    await purchase();
+    await db.prepare("UPDATE mail_outbox SET attempts=4").run();
+    const provider = adapters.providers(env, config);
+    const email = vi.fn(provider.email);
+    vi.spyOn(adapters, "providers").mockReturnValue({ ...provider, email });
+    await maintenance(env);
+    expect(email).not.toHaveBeenCalled();
+    expect((await db.prepare("SELECT state FROM mail_outbox").first()).state).toBe("needs_review");
+  });
+
+  it("ignores delayed queue messages for deleted or missing visits", async () => {
+    const { session: s } = await session();
+    await deleteSession(env, s.id);
+    const provider = vi.spyOn(adapters, "providers");
+    await expect(processJob(env, s.id)).resolves.toBeUndefined();
+    await expect(processJob(env, "missing-visit")).resolves.toBeUndefined();
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it("revokes completed media immediately when storage deletion fails, then retries cleanup", async () => {
+    const { session: s } = await session();
+    const started = await beginSession(env, s);
+    await commitGift(env, started, surpriseGift());
+    for (let i = 0; i < 3; i++) await processJob(env, s.id);
+    now += 180001;
+    await tickSession(env, started);
+    const url = await signedMedia(env, s.id, "image");
+    expect((await handleRequest(new Request(url), env)).status).toBe(200);
+    const remove = vi
+      .spyOn(env.MEDIA, "delete")
+      .mockRejectedValueOnce(new Error("storage unavailable"));
+    await expect(deleteSession(env, s.id)).rejects.toThrow("storage unavailable");
+    expect((await handleRequest(new Request(url), env)).status).toBe(404);
+    expect(
+      await db.prepare("SELECT setup,gift,deleted_at,status FROM sessions").first(),
+    ).toMatchObject({
+      setup: "{}",
+      gift: null,
+      deleted_at: now,
+      status: "complete",
+    });
+    expect((await db.prepare("SELECT state FROM credits").first()).state).toBe("consumed");
+    remove.mockRestore();
+    await maintenance(env);
+    expect(await env.MEDIA.get(`${s.id}/image.svg`)).toBeNull();
+    expect(await env.MEDIA.get(`${s.id}/video.mp4`)).toBeNull();
+    expect((await db.prepare("SELECT * FROM jobs").all()).results).toHaveLength(0);
+  });
+
+  it("does not resurrect a failed video submission when deletion cleanup is interrupted", async () => {
+    const { session: s } = await session();
+    const started = await beginSession(env, s);
+    await commitGift(env, started, surpriseGift());
+    await processJob(env, s.id);
+    const provider = adapters.providers(env, config);
+    vi.spyOn(adapters, "providers").mockReturnValue({
+      ...provider,
+      submitVideo: async () => {
+        vi.spyOn(env.MEDIA, "delete").mockRejectedValueOnce(new Error("storage unavailable"));
+        await expect(deleteSession(env, s.id)).rejects.toThrow("storage unavailable");
+        return "already-accepted-task";
+      },
+    });
+    await processJob(env, s.id);
+    expect(await db.prepare("SELECT state,task_id FROM jobs").first()).toMatchObject({
+      state: "failed",
+      task_id: null,
+    });
+    expect((await db.prepare("SELECT state FROM credits").first()).state).toBe("available");
+  });
+
+  it("removes a video returned after the parent deletes the visit", async () => {
+    const { session: s } = await session();
+    const started = await beginSession(env, s);
+    await commitGift(env, started, surpriseGift());
+    await processJob(env, s.id);
+    await processJob(env, s.id);
+    const provider = adapters.providers(env, config);
+    vi.spyOn(adapters, "providers").mockReturnValue({
+      ...provider,
+      pollVideo: async (task) => {
+        await deleteSession(env, s.id);
+        return provider.pollVideo(task);
+      },
+    });
+    await processJob(env, s.id);
+    expect(await env.MEDIA.get(`${s.id}/video.mp4`)).toBeNull();
+    expect((await db.prepare("SELECT * FROM jobs").all()).results).toHaveLength(0);
+  });
+});
+
 describe("authorization and costs", () => {
   it("checks Stripe signature and timestamp", async () => {
     const raw = '{"id":"evt_test"}',

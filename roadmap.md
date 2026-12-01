@@ -56,7 +56,9 @@ Status: **mocked commercial integration milestone; not launch-ready**. Branch: `
 - [x] Estimated cost reservations, optional invoice reconciliation, mean/p95 and contribution calculations.
 - [x] Parent deletion, in-flight write suppression and provisional 30-day cleanup. Credit expiry remains off.
 - [ ] **Blocked at owner-approved resources:** actual D1/R2/Queue bindings, same-domain routes, staging deployment, Cloudflare Access and edge limits.
-- [ ] Deployed crash/retry/concurrency acceptance and backups; larger-scale fairness/pagination of cron sweeps.
+- [x] Durable, bounded cron scans rotate through session/job/mail/deletion backlogs; per-item failures do not stop unrelated recovery or cleanup. Tested with 105 visits and interrupted queue publication.
+- [x] Deletion revokes access before storage cleanup, retries interrupted cleanup, and suppresses late video state changes and deleted-visit queue messages.
+- [ ] Deployed crash/retry/concurrency acceptance, recovery throughput and backups.
 - [ ] Approve retention; review provider retention/training, commercial rights and regional privacy obligations.
 
 ## Phase 6 — Validation and launch
