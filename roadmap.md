@@ -18,10 +18,10 @@ Status: **mocked commercial integration milestone; not launch-ready**. Branch: `
 - [x] Configurable six-second ready/listening silence detection; slow speech, processing and Santa playback suppress it.
 - [x] Varied friendly filler library; no-speech mic restart; one client speech path and server turn lock.
 - [x] Session-only parent name, age range, notes and overriding approved gift; English-only support is explicit.
-- [x] Structured conservative gift recognition and safe whimsical interpretation, including dragon/zombie/bones/skeleton.
+- [x] Simple short-answer gift recognition without a fixed gift catalogue, including "tyrannosaurus"; friendly depictions, parent override and one-gift commitment remain.
 - [x] Private R2 cache path and explicitly enabled ElevenLabs filler generation script.
 - [ ] Owner microphone acceptance. Do not replace working recognition before reported issues.
-- [ ] Broader real conversation/gift-quality evaluation and provider prompt-injection testing.
+- [ ] Live conversation quality, simple gift-answer acceptance and provider prompt-injection testing.
 - [ ] Generate and approve licensed ElevenLabs filler clips after expenditure authorization.
 
 ## Phase 3 — Workshop

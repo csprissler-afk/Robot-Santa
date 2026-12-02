@@ -192,16 +192,31 @@ export async function turn(
   if (!acquired.meta.changes) throw new HttpError(409, "turn_busy_or_limit");
   try {
     const setup = JSON.parse(s.setup) as ParentSetup;
+    const answeringGiftQuestion =
+      s.turn_count === 0 ||
+      /(?:what|which).*(?:christmas|gift|wish|most excited)/i.test(s.last_reply ?? "");
+    let candidate: Gift | null = null;
     if (!s.gift && !setup.approvedGift && !continuation) {
-      const gift = identifyGift(text);
-      if (gift && gift.confidence >= 0.8) await commitGift(env, s, gift);
+      candidate = identifyGift(text, false, answeringGiftQuestion);
+      if (candidate && candidate.confidence >= 0.8) {
+        await commitGift(env, s, candidate);
+        // Give Santa the actual committed scene on this same turn, including if
+        // the background fallback won the race to choose the gift.
+        s.gift = (await getSession(env, s.id)).gift;
+      }
     }
     let answer = phase.ending
       ? CLOSING
       : continuation
         ? FILLERS[s.turn_count % FILLERS.length]
         : "";
-    if (!answer && !s.gift && !identifyGift(text) && /\b(want|wish|like)\b.*\band\b/i.test(text))
+    if (
+      !answer &&
+      !s.gift &&
+      !candidate &&
+      /\b(and|or)\b/i.test(text) &&
+      (answeringGiftQuestion || /\b(want|wish|like)\b/i.test(text))
+    )
       answer = "Those sound like wonderful ideas. Which one are you most excited about?";
     if (!answer) {
       try {

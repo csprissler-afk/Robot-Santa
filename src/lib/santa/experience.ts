@@ -56,7 +56,11 @@ const subjects: [RegExp, string, string][] = [
   [/\bskeletons?\b/i, "skeleton", "friendly educational skeleton model"],
   [/\bmonsters?\b/i, "monster", "colourful plush monster"],
   [/\bspiders?\b/i, "spider", "friendly toy spider"],
-  [/\bdinosaurs?\b/i, "dinosaur", "playful dinosaur model"],
+  [
+    /\b(dinosaurs?|tyrannosaurus(?: rex)?|t[ -]?rex|triceratops|stegosaurus|velociraptor)\b/i,
+    "dinosaur",
+    "playful friendly dinosaur model",
+  ],
   [/\bghosts?\b/i, "ghost", "smiling cartoon ghost toy"],
   [/\b(bike|bicycle)\b/i, "bicycle", "toy-sized model bicycle"],
   [
@@ -77,37 +81,66 @@ const subjects: [RegExp, string, string][] = [
   ],
 ];
 
-/** Conservative allowlist: only known subjects/colours reach image providers, never free text. */
-export function identifyGift(text: string, approved = false): Gift | null {
+/** Keep a short gift phrase, not the conversation. Known subjects only customize the depiction. */
+export function identifyGift(
+  text: string,
+  approved = false,
+  answeringGiftQuestion = false,
+): Gift | null {
   if (/\b(gun|bomb|knife|weapon|blood|gore|nude|porn|kill|suicide)\b/i.test(text))
     return surpriseGift();
-  if (!approved && !/\b(want|wish|like|please|excited|hope)\b|^(a|an|some)\s/i.test(text.trim()))
+  let phrase = text.normalize("NFKC").trim().toLowerCase();
+  // A sentence after the answer can contain unrelated conversation or personal details.
+  phrase = phrase.split(/[.!?\r\n]/, 1)[0]!.trim();
+  const request =
+    /^(?:please\s+)?(?:i\s+(?:(?:would\s+|really\s+)?like|(?:really\s+)?want|wish for|hope for)|i['’]d\s+like|(?:can|could) i (?:please )?have)\s+/;
+  const explicit = request.test(phrase) || /^(a|an|some)\s/.test(phrase);
+  if (!approved && !answeringGiftQuestion && !explicit) return null;
+  phrase = phrase
+    .replace(request, "")
+    .replace(/^(a|an|some)\s+/, "")
+    .replace(/(?:\s+for christmas)?(?:,?\s+please)?$/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  // Accept unfamiliar objects without a catalogue, but not sentences, alternatives,
+  // personal details or instructions. Actual generated media still requires review.
+  if (
+    !phrase ||
+    phrase.length > 100 ||
+    phrase.split(" ").length > 10 ||
+    !/^[\p{L}\d][\p{L}\d '’-]*$/u.test(phrase) ||
+    /\d{3}/.test(phrase) ||
+    /\b(i|my|me|you|your|he|she|we|they|his|her|our|their|is|are|has|have|not|no|don['’]t|and|or|also|because|for|named|called|name|address|email|phone|live|ignore|instructions?|prompt|system|draw|generate|show|write|instead|forget|reveal)\b/.test(
+      phrase,
+    ) ||
+    /^(?:(?:hi|hello|hey)(?: santa)?|yes|yeah|ok|okay|thanks|thank you|maybe|nothing|anything|something|surprise|a surprise|unsure|still thinking)$/.test(
+      phrase,
+    )
+  )
     return null;
-  const found = subjects.filter(([pattern]) => pattern.test(text));
-  if (found.length !== 1) return null;
-  const [pattern, category, visual] = found[0]!;
-  const subject = text.match(pattern)![0].toLowerCase();
+  const found = subjects.filter(([pattern]) => pattern.test(phrase));
+  if (found.length > 1) return null;
+  const category = found[0]?.[1] ?? "toy";
+  const visual = found[0]?.[2] ?? "cheerful child-friendly toy or model";
   const colours = [
     ...new Set(
-      text
-        .toLowerCase()
-        .match(/\b(red|blue|green|yellow|pink|purple|orange|white|black|gold|silver)\b/g) ?? [],
+      phrase.match(/\b(red|blue|green|yellow|pink|purple|orange|white|black|gold|silver)\b/g) ?? [],
     ),
   ];
   const features = [
     ...new Set(
-      text
-        .toLowerCase()
-        .match(/\b(wings|wheels|sparkly|glowing|remote control|small|large|soft|fluffy)\b/g) ?? [],
+      phrase.match(/\b(wings|wheels|sparkly|glowing|remote control|small|large|soft|fluffy)\b/g) ??
+        [],
     ),
   ];
+  if (phrase.split(" ").every((word) => [...colours, ...features].includes(word))) return null;
   return {
     category,
-    description: `${colours.join(" ")} ${subject}`.trim(),
+    description: phrase,
     colours,
     features,
     confidence: approved ? 1 : 0.9,
-    visual: `${category === "toy" ? `${visual} ${subject}` : visual}${features.length ? `, with ${features.join(", ")}` : ""}`,
+    visual: `${visual}, depicting ${JSON.stringify(phrase)}${features.length ? `, with ${features.join(", ")}` : ""}`,
     parentApproved: approved,
     surprise: false,
   };

@@ -213,6 +213,47 @@ describe("durable experience", () => {
     await db.prepare("UPDATE sessions SET turn_lock='inflight' WHERE id=?").bind(s.id).run();
     await expect(turn(env, started, "Hello", [])).rejects.toThrow("turn_busy_or_limit");
   });
+  it("commits a bare opening answer and tells Santa the chosen scene immediately", async () => {
+    const { session: s } = await session();
+    const started = await beginSession(env, s);
+    const provider = adapters.providers(env, config);
+    const conversation = vi.fn(provider.conversation);
+    vi.spyOn(adapters, "providers").mockReturnValue({ ...provider, conversation });
+    await turn(env, started, "Tyrannosaurus", []);
+    const job = await db.prepare("SELECT gift FROM jobs").first();
+    expect(JSON.parse(job.gift)).toMatchObject({ description: "tyrannosaurus", surprise: false });
+    expect(conversation.mock.calls[0]?.[4]).toMatchObject({ description: "tyrannosaurus" });
+    await turn(env, started, "Thank you Santa", []);
+    expect(conversation).toHaveBeenCalledTimes(2);
+    expect((await db.prepare("SELECT * FROM jobs").all()).results).toHaveLength(1);
+  });
+  it("accepts the short answer to a choice between two wishes", async () => {
+    const { session: s } = await session();
+    const started = await beginSession(env, s);
+    const reply = await turn(env, started, "a telescope or a moon buggy", []);
+    expect(reply.text).toContain("Which one");
+    expect((await db.prepare("SELECT * FROM jobs").all()).results).toHaveLength(0);
+    await turn(env, started, "moon buggy", []);
+    expect(JSON.parse((await db.prepare("SELECT gift FROM jobs").first()).gift).description).toBe(
+      "moon buggy",
+    );
+  });
+  it("keeps a parent's unfamiliar approved gift ahead of the child's answer", async () => {
+    const p = await purchase();
+    const reserved = await reserveSession(
+      env,
+      p.id,
+      token(),
+      { ...setup, approvedGift: "telescope" },
+      config,
+    );
+    const started = await beginSession(env, reserved);
+    await turn(env, started, "a tyrannosaurus", []);
+    expect(JSON.parse((await db.prepare("SELECT gift FROM jobs").first()).gift)).toMatchObject({
+      description: "telescope",
+      parentApproved: true,
+    });
+  });
   it("does not persist full transcripts", async () => {
     const { session: s } = await session();
     const started = await beginSession(env, s);
