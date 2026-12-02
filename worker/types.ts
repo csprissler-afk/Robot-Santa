@@ -14,9 +14,7 @@ export interface Bucket {
     value: ArrayBuffer | Uint8Array | string,
     options?: { httpMetadata?: { contentType: string } },
   ): Promise<unknown>;
-  get(
-    key: string,
-  ): Promise<{
+  get(key: string): Promise<{
     body: ReadableStream;
     arrayBuffer(): Promise<ArrayBuffer>;
     httpMetadata?: { contentType?: string };
@@ -36,6 +34,7 @@ export interface Env {
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   RESEND_API_KEY?: string;
+  RESEND_WEBHOOK_SECRET?: string;
   EMAIL_FROM?: string;
   AI_API_KEY?: string;
   AI_BASE_URL?: string;
@@ -53,6 +52,8 @@ export interface Env {
   TURNSTILE_SECRET_KEY?: string;
   TURNSTILE_SITE_KEY?: string;
   MEDIA_SIGNING_SECRET?: string;
+  BUSINESS_NAME?: string;
+  SUPPORT_EMAIL?: string;
 }
 export type Purchase = {
   id: string;

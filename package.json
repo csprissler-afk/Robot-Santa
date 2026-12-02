@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "vite dev --configLoader native --mode mock",
     "dev:api": "node scripts/dev-api.mjs",
+    "preview:providers": "node --env-file-if-exists=.dev.vars scripts/provider-studio.mjs",
+    "setup:check": "node --env-file-if-exists=.dev.vars scripts/setup-check.mjs",
+    "prepare:staging": "node scripts/prepare-staging.mjs",
     "preview:local": "node scripts/preview.mjs",
     "typecheck": "tsc --noEmit",
     "build": "vite build --configLoader native",

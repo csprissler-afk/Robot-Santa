@@ -9,6 +9,31 @@
   max-width: 1120px;
   margin: auto;
 }
+.parent-app .policy-page {
+  max-width: 850px;
+}
+.policy-page h1 {
+  font-size: clamp(36px, 5vw, 58px);
+}
+.policy-page h2 {
+  margin-top: 36px;
+}
+.parent-app a {
+  color: #e9c486;
+}
+.policy-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin: 20px 0;
+  font:
+    14px system-ui,
+    sans-serif;
+}
+.parent-app a:focus-visible {
+  outline: 3px solid #fff3c3;
+  outline-offset: 4px;
+}
 .parent-app header,
 .parent-app footer {
   display: flex;

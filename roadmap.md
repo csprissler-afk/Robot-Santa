@@ -2,6 +2,8 @@
 
 Status: **mocked commercial integration milestone; not launch-ready**. Branch: `development/commercial-experience`. No paid resources, live customer payments, or real media/email calls have been enabled.
 
+Owner-directed order (2 December): implement video/voice, payments/email, Cloudflare staging and draft policies first; conduct full experience and safety acceptance last. A local adult-only provider studio is available before the production moderation implementation. See [owner provider preview](docs/owner-provider-preview.md).
+
 ## Phase 1 — Existing application assessment
 
 - [x] Inspect TanStack Start/React/Vite architecture and existing tests.
@@ -20,6 +22,7 @@ Status: **mocked commercial integration milestone; not launch-ready**. Branch: `
 - [x] Session-only parent name, age range, notes and overriding approved gift; English-only support is explicit.
 - [x] Simple short-answer gift recognition without a fixed gift catalogue, including "tyrannosaurus"; friendly depictions, parent override and one-gift commitment remain.
 - [x] Private R2 cache path and explicitly enabled ElevenLabs filler generation script.
+- [x] Local owner voice preview and model-appropriate ElevenLabs v3 settings; credentials and real voice samples remain pending.
 - [ ] Owner microphone acceptance. Do not replace working recognition before reported issues.
 - [ ] Live conversation quality, simple gift-answer acceptance and provider prompt-injection testing.
 - [ ] Generate and approve licensed ElevenLabs filler clips after expenditure authorization.
@@ -32,6 +35,7 @@ Status: **mocked commercial integration milestone; not launch-ready**. Branch: `
 - [x] Private storage, expiring signed links and fail-closed image/video moderation contract.
 - [x] Video-first presentation, still reveal and farewell; clearly labeled mock animation.
 - [x] Failed purchased delivery restores credit; failed email preserves delivered keepsake access.
+- [x] Local Runway preview accepts uploaded/generated workshop stills, persists task IDs, resumes polling and limits submissions; previews are explicitly unreviewed and never delivered to customers.
 - [ ] **Blocked at provider setup:** implement and independently review actual multimodal moderation behind the adapter contract. Missing configuration rejects live media.
 - [ ] **Blocked at credentials/approval:** Runway/image quality, exact model compatibility, 16:9 support, measured latency and failures on staging.
 
@@ -45,6 +49,8 @@ Status: **mocked commercial integration milestone; not launch-ready**. Branch: `
 - [x] Stable idempotent Resend delivery, expiring image/video links, wrapped-surprise wording and optional nickname.
 - [x] Stripe refund event ledger and credit freeze; no automatic monetary refunds.
 - [ ] Stripe sandbox, receipts, actual inbox delivery, bounce monitoring and domain verification.
+- [x] Signed, idempotent Resend delivery/bounce event ingestion and admin event counts; deployment and actual event acceptance remain pending.
+- [x] Draft privacy, terms, recovery/refund and contact pages linked from checkout and footer.
 - [ ] Partial-refund policy, published privacy/terms/refund/contact notices, qualified consent review.
 
 ## Phase 5 — Infrastructure and operations
@@ -52,6 +58,7 @@ Status: **mocked commercial integration milestone; not launch-ready**. Branch: `
 - [x] Independent Workers configuration retaining TanStack Start and existing Nitro build preset.
 - [x] D1 migrations, private R2, Queues, cron, same-origin guards, Turnstile verification and app rate limits.
 - [x] Server-only adapters, disabled legacy unmetered endpoints, secret placeholders and setup checklist.
+- [x] Masked local credential setup, configuration-readiness reports, and staging config preparation from existing Cloudflare resource identifiers.
 - [x] Secured admin metrics, model/timing/price/spending/retention controls, maintenance and emergency generation stop.
 - [x] Estimated cost reservations, optional invoice reconciliation, mean/p95 and contribution calculations.
 - [x] Parent deletion, in-flight write suppression and provisional 30-day cleanup. Credit expiry remains off.

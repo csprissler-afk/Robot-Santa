@@ -27,7 +27,7 @@ export interface Providers {
   submitVideo(imageUrl: string, gift: Gift): Promise<string>;
   pollVideo(id: string): Promise<{ state: "pending" | "failed" | "ready"; bytes?: Uint8Array }>;
   moderate(bytes: Uint8Array, kind: "image" | "video"): Promise<boolean>;
-  email(id: string, to: string, subject: string, html: string): Promise<void>;
+  email(id: string, to: string, subject: string, html: string): Promise<{ id: string } | void>;
 }
 function base64(bytes: Uint8Array) {
   let s = "";
@@ -105,6 +105,7 @@ export function providers(env: Env, config: Config): Providers {
     async voice(text) {
       requireLive(env);
       if (!env.ELEVENLABS_API_KEY) throw new Error("ElevenLabs configuration required");
+      const model = config.voiceModel || env.ELEVENLABS_MODEL || "eleven_v3";
       const response = await checked(
         `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(env.ELEVENLABS_VOICE_ID || "fnYMz3F5gMEDGMWcH1ex")}?output_format=mp3_44100_64`,
         {
@@ -112,14 +113,17 @@ export function providers(env: Env, config: Config): Providers {
           headers: { "xi-api-key": env.ELEVENLABS_API_KEY, "Content-Type": "application/json" },
           body: JSON.stringify({
             text,
-            model_id: config.voiceModel || env.ELEVENLABS_MODEL || "eleven_v3",
-            voice_settings: {
-              stability: 0.55,
-              similarity_boost: 0.8,
-              style: 0.3,
-              use_speaker_boost: true,
-              speed: 0.95,
-            },
+            model_id: model,
+            voice_settings:
+              model === "eleven_v3"
+                ? { stability: 0.5 }
+                : {
+                    stability: 0.55,
+                    similarity_boost: 0.8,
+                    style: 0.3,
+                    use_speaker_boost: true,
+                    speed: 0.95,
+                  },
           }),
         },
       );
@@ -160,7 +164,7 @@ export function providers(env: Env, config: Config): Providers {
         ratio: config.videoRatio,
         duration: config.videoDuration,
       });
-      if (!data.id) throw new Error("Missing Runway task");
+      if (typeof data.id !== "string" || !data.id) throw new Error("Missing Runway task");
       return data.id;
     },
     async pollVideo(id) {
@@ -196,11 +200,14 @@ export function providers(env: Env, config: Config): Providers {
     async email(id, to, subject, html) {
       requireLive(env);
       if (!env.RESEND_API_KEY || !env.EMAIL_FROM) throw new Error("Email configuration required");
-      await checked("https://api.resend.com/emails", {
+      const result = await checked("https://api.resend.com/emails", {
         method: "POST",
         headers: { ...jsonHeaders(env.RESEND_API_KEY), "Idempotency-Key": id },
         body: JSON.stringify({ from: env.EMAIL_FROM, to: [to], subject, html }),
       });
+      const receipt = (await result.json()) as { id?: string };
+      if (!receipt.id) throw new Error("Missing email receipt");
+      return { id: receipt.id };
     },
   };
 }

@@ -512,6 +512,11 @@ export function CommercialSanta() {
                 For your receipt, access recovery and private keepsakes. No account or password
                 needed.
               </p>
+              <p className="parent-note">
+                <a href="/privacy">Privacy & parent choices</a> ·{" "}
+                <a href="/terms">About your experience</a> ·{" "}
+                <a href="/refunds">Recovery & refunds</a>
+              </p>
               <label className="check">
                 <input
                   type="checkbox"
@@ -587,6 +592,12 @@ export function CommercialSanta() {
         </section>
         <footer>
           <span>No child accounts. No advertising. Just Christmas imagination.</span>
+          <nav className="policy-links" aria-label="Parent information">
+            <a href="/privacy">Privacy</a>
+            <a href="/terms">Terms</a>
+            <a href="/refunds">Refunds</a>
+            <a href="/contact">Contact</a>
+          </nav>
           <button className="subtle" onClick={() => setAdmin(true)}>
             Administration
           </button>
@@ -647,6 +658,7 @@ function Admin({ onReturn }: { onReturn: () => void }) {
                 "sessions",
                 "costs",
                 "jobMetrics",
+                "emailDelivery",
                 "estimatedContribution",
               ].map((k) => (
                 <section className="parent-panel" key={k}>

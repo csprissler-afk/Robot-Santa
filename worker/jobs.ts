@@ -203,14 +203,16 @@ export async function deliverKeepsakes(env: Env, id: string) {
       .bind(id)
       .first();
     if (!active) return;
-    await providers(env, config).email(
+    const receipt = await providers(env, config).email(
       `keepsake/${id}`,
       purchase.email,
       "Your child's visit to Santa's workshop — Parents only",
       html,
     );
-    await env.DB.prepare("UPDATE jobs SET email_state=? WHERE session_id=? AND state='ready'")
-      .bind(mockMode(env) ? "demo" : "sent", id)
+    await env.DB.prepare(
+      "UPDATE jobs SET email_state=?,email_provider_id=? WHERE session_id=? AND state='ready'",
+    )
+      .bind(mockMode(env) ? "demo" : "sent", receipt?.id ?? null, id)
       .run();
     await env.DB.prepare("UPDATE sessions SET setup='{}' WHERE id=?").bind(id).run();
   } catch {
@@ -294,12 +296,15 @@ export async function maintenance(env: Env) {
             .first<Purchase>();
           if (p) {
             // Stable content for provider idempotency: recovery emails link to the recovery form.
-            await providers(env, config).email(
+            const receipt = await providers(env, config).email(
               item.id,
               p.email,
               "Your Santa visits — Parents only",
               `<p>Your Santa visits are ready.</p><p><a href="${env.APP_ORIGIN}">Open your parent area</a> and select Recover visits using this email address. A private access link will be sent to you.</p>`,
             );
+            await env.DB.prepare("UPDATE mail_outbox SET email_provider_id=? WHERE id=?")
+              .bind(receipt?.id ?? null, item.id)
+              .run();
           }
           await env.DB.prepare("UPDATE mail_outbox SET state=? WHERE id=?")
             .bind(mockMode(env) ? "demo" : "sent", item.id)

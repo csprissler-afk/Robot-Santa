@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>North Pole · Provider Studio</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font:
+          16px/1.55 system-ui,
+          sans-serif;
+        background: #0d211c;
+        color: #f7f1e3;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      main {
+        max-width: 1080px;
+        margin: auto;
+        padding: 40px 24px;
+      }
+      header {
+        border-bottom: 1px solid #40574c;
+        padding-bottom: 28px;
+        margin-bottom: 28px;
+      }
+      .eyebrow {
+        color: #dbbc7c;
+        text-transform: uppercase;
+        letter-spacing: 0.17em;
+        font-size: 0.75rem;
+      }
+      h1 {
+        font:
+          normal clamp(2.2rem, 5vw, 3.8rem)/1.12 Georgia,
+          serif;
+        margin: 12px 0;
+      }
+      h2 {
+        font:
+          normal 1.6rem Georgia,
+          serif;
+      }
+      p {
+        max-width: 75ch;
+      }
+      .muted {
+        color: #bbc9be;
+      }
+      .notice {
+        padding: 16px 20px;
+        border-left: 3px solid #dbbc7c;
+        background: #23382b;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 24px;
+      }
+      .card {
+        padding: 24px;
+        background: #172f27;
+        border: 1px solid #3b5144;
+        border-radius: 14px;
+        margin-bottom: 24px;
+      }
+      label {
+        display: block;
+        margin: 16px 0 6px;
+      }
+      input,
+      textarea,
+      select {
+        width: 100%;
+        font: inherit;
+        color: inherit;
+        background: #0c2019;
+        border: 1px solid #617263;
+        border-radius: 6px;
+        padding: 10px;
+      }
+      input[type="checkbox"] {
+        width: auto;
+        margin-right: 10px;
+      }
+      button,
+      a.download {
+        display: inline-block;
+        font: 600 0.95rem system-ui;
+        padding: 12px 18px;
+        border: 0;
+        border-radius: 6px;
+        color: #13251c;
+        background: #e4c889;
+        cursor: pointer;
+        text-decoration: none;
+        margin-top: 14px;
+      }
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+      button.secondary {
+        background: #344e40;
+        color: #fff;
+      }
+      #message {
+        min-height: 28px;
+        color: #f6ce8d;
+      }
+      audio,
+      video,
+      img {
+        display: block;
+        width: 100%;
+        max-height: 430px;
+        margin: 16px 0;
+        border-radius: 8px;
+        object-fit: contain;
+      }
+      code {
+        font-size: 0.86em;
+        overflow-wrap: anywhere;
+      }
+      .result {
+        border-top: 1px solid #435a4a;
+        padding: 18px 0;
+      }
+      .status {
+        color: #dbbc7c;
+        font-size: 0.9rem;
+      }
+      small {
+        display: block;
+        color: #bbc9be;
+      }
+      .check {
+        display: flex;
+        align-items: flex-start;
+      }
+      .check input {
+        margin-top: 7px;
+      }
+      a {
+        color: #e4c889;
+      }
+      @media (max-width: 720px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+        main {
+          padding: 24px 16px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div class="eyebrow">North Pole · Owner preview</div>
+        <h1>Give Santa a voice.<br />Bring the workshop to life.</h1>
+        <p class="muted">
+          Try ElevenLabs and a five-second Runway video before the full experience test. These
+          previews stay on this computer.
+        </p>
+      </header>
+      <p class="notice">
+        Adult review only. These outputs have not passed the final media-safety review and are not
+        sent to children or parents. Opening this page is free. Each confirmed generation uses your
+        provider account.
+      </p>
+      <p id="connections" class="muted">Checking provider setup…</p>
+      <p id="message" role="status" aria-live="polite"></p>
+      <div class="grid">
+        <section class="card">
+          <div class="eyebrow">01 · Santa speaks</div>
+          <h2>ElevenLabs voice</h2>
+          <label for="speech">Sample line</label
+          ><textarea id="speech" rows="5" maxlength="430"></textarea>
+          <p id="voice-model" class="muted"></p>
+          <button id="voice" disabled>Generate voice sample</button
+          ><small>Charged to your ElevenLabs account. The selected Santa voice is kept.</small>
+        </section>
+        <section class="card">
+          <div class="eyebrow">02 · The elves at work</div>
+          <h2>Workshop image & video</h2>
+          <label for="gift">Gift</label
+          ><input id="gift" value="a blue tyrannosaurus" maxlength="100" /><small
+            >Leave blank for a fully wrapped surprise.</small
+          ><button id="image" disabled class="secondary">Generate workshop image</button
+          ><small
+            >Optional: requires your configured image provider. You can upload a workshop still
+            instead.</small
+          ><label for="saved-image">Use a generated still</label
+          ><select id="saved-image">
+            <option value="">Upload an image below</option></select
+          ><label for="image-file">Or upload a landscape workshop still</label
+          ><input id="image-file" type="file" accept="image/png,image/jpeg,image/webp" /><button
+            id="video"
+            disabled
+          >
+            Generate five-second video</button
+          ><small
+            >Runway Gen-4 Turbo · 1280 × 720 · 25 credits (US$0.25 before tax at the checked rate).
+            One task per click; checking its progress does not create another.</small
+          >
+        </section>
+      </div>
+      <label class="notice check"
+        ><input id="charge" type="checkbox" /><span
+          >I approve the provider charge for my next generation. I understand this is an unreviewed
+          owner preview.</span
+        ></label
+      >
+      <section class="card">
+        <div class="eyebrow">Your local test shelf</div>
+        <h2>Listen, watch, compare</h2>
+        <p class="muted">
+          Runway task IDs are saved before polling. After a restart, use “Check existing task” to
+          continue. Actual costs remain unmeasured until checked against provider billing.
+        </p>
+        <div id="results"></div>
+      </section>
+      <p class="muted">
+        Keys belong in the ignored <code>.dev.vars</code> file—not on this page. Restart the studio
+        after configuring them. Results are saved under <code>.local/provider-studio</code>. Keep
+        this preview for adult testing.
+      </p>
+    </main>
+    <script>
+      let state,
+        busy = false;
+      const $ = (id) => document.getElementById(id);
+      const message = (text) => {
+        $("message").textContent = text;
+      };
+      async function post(path, body) {
+        const r = await fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Studio-Token": state.token },
+          body: JSON.stringify(body),
+        });
+        const data = await r.json();
+        if (!r.ok) throw Error(data.error);
+        return data;
+      }
+      function updateButtons() {
+        for (const kind of ["voice", "image", "video"])
+          $(kind).disabled = busy || !state?.[kind + "Ready"] || !$("charge").checked;
+      }
+      async function refresh() {
+        const r = await fetch("/api/status");
+        if (!r.ok) throw Error("Cannot connect to the local studio");
+        state = await r.json();
+        if (!$("speech").value) $("speech").value = state.greeting;
+        $("voice-model").textContent = "Model: " + state.voiceModel;
+        $("connections").textContent =
+          ["voice", "image", "video"]
+            .map((k) => k + ": " + (state[k + "Ready"] ? "configured" : "key required"))
+            .join(" · ") +
+          " · " +
+          state.runs.length +
+          "/" +
+          state.maxRuns +
+          " local test runs";
+        render();
+        updateButtons();
+      }
+      function render() {
+        const selected = $("saved-image").value;
+        $("saved-image").replaceChildren(new Option("Upload an image below", ""));
+        for (const run of state.runs)
+          if (run.kind === "image" && run.status === "ready")
+            $("saved-image").add(
+              new Option(run.gift + " · " + new Date(run.startedAt).toLocaleTimeString(), run.id),
+            );
+        $("saved-image").value = selected;
+        $("results").replaceChildren();
+        if (!state.runs.length) {
+          const p = document.createElement("p");
+          p.textContent = "Your first voice or video preview will appear here.";
+          $("results").append(p);
+        }
+        for (const run of state.runs) {
+          const box = document.createElement("article");
+          box.className = "result";
+          const title = document.createElement("h3");
+          title.textContent = run.kind + " · " + (run.gift || "Santa greeting");
+          const status = document.createElement("p");
+          status.className = "status";
+          status.textContent =
+            (run.status === "submitting"
+              ? "Submission outcome unknown—check provider history"
+              : run.status) +
+            " · " +
+            run.model +
+            " · not safety-reviewed";
+          box.append(title, status);
+          if (run.message) {
+            const p = document.createElement("p");
+            p.textContent = run.message;
+            box.append(p);
+          }
+          if (run.taskId) {
+            const p = document.createElement("p");
+            p.textContent = "Runway task: " + run.taskId;
+            box.append(p);
+          }
+          if (run.asset) {
+            const url = "/assets/" + run.id + "/" + run.asset;
+            const el = document.createElement(
+              run.kind === "voice" ? "audio" : run.kind === "video" ? "video" : "img",
+            );
+            el.src = url;
+            if (run.kind === "image") el.alt = "Unreviewed workshop test";
+            else el.controls = true;
+            box.append(el);
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = run.asset;
+            link.className = "download";
+            link.textContent = "Save preview";
+            box.append(link);
+          }
+          if (run.taskId && run.status === "pending") {
+            const check = document.createElement("button");
+            check.textContent = "Check existing task";
+            check.className = "secondary";
+            check.onclick = async () => {
+              check.disabled = true;
+              try {
+                await post("/api/poll", { id: run.id });
+                await refresh();
+              } catch (e) {
+                message(e.message);
+              } finally {
+                check.disabled = false;
+              }
+            };
+            box.append(check);
+          }
+          $("results").append(box);
+        }
+      }
+      async function generate(kind) {
+        if (busy) return;
+        busy = true;
+        updateButtons();
+        message("Submitting one " + kind + " test…");
+        try {
+          const body = {
+            id: crypto.randomUUID(),
+            kind,
+            approveCharge: $("charge").checked,
+            gift: $("gift").value,
+            text: $("speech").value,
+            imageRun: $("saved-image").value,
+          };
+          if (kind === "video" && !body.imageRun) {
+            const file = $("image-file").files[0];
+            if (!file || file.size > 5000000)
+              throw Error("Choose a workshop image smaller than 5 MB");
+            body.image = await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result);
+              reader.onerror = reject;
+              reader.readAsDataURL(file);
+            });
+          }
+          const run = await post("/api/generate", body);
+          message(
+            run.status === "ready"
+              ? "Preview ready for your review."
+              : run.status === "pending"
+                ? "Runway is preparing the clip. Check the saved task below."
+                : run.message || "Check the saved result before generating again.",
+          );
+          await refresh();
+        } catch (e) {
+          message(e.message);
+        } finally {
+          busy = false;
+          $("charge").checked = false;
+          updateButtons();
+        }
+      }
+      for (const kind of ["voice", "image", "video"]) $(kind).onclick = () => generate(kind);
+      $("charge").onchange = updateButtons;
+      refresh().catch((e) => message(e.message));
+    </script>
+  </body>
+</html>

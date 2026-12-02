@@ -17,6 +17,8 @@ import { hash, hmac, stripeEvent, parentCookie, signedMedia, token } from "../..
 import { identifyGift, surpriseGift } from "../lib/santa/experience";
 import type { Env, Session, Job } from "../../worker/types";
 import * as adapters from "../../worker/providers";
+import { createHmac } from "node:crypto";
+import { verifyEmailEvent } from "../../worker/email-webhook";
 
 let env: Env, db: ReturnType<typeof localDatabase>, now: number;
 const setup = {
@@ -596,6 +598,107 @@ describe("background recovery and deletion", () => {
 });
 
 describe("authorization and costs", () => {
+  it("verifies the published Svix signature example independently of local signing code", async () => {
+    const raw = '{"event_type":"ping","data":{"success":true}}';
+    const headers = new Headers({
+      "svix-id": "msg_loFOjxBNrRLzqYUf",
+      "svix-timestamp": "1731705121",
+      "svix-signature": "v1,rAvfW3dJ/X/qxhsaXPOyyCGmRKsaKWcsNccKXlIktD0=",
+    });
+    const result = await verifyEmailEvent(
+      raw,
+      headers,
+      "whsec_plJ3nmyCDGBKInavdOK15jsl",
+      1731705121000,
+    );
+    expect(result.event.data.success).toBe(true);
+    await expect(
+      verifyEmailEvent(raw + " ", headers, "whsec_plJ3nmyCDGBKInavdOK15jsl", 1731705121000),
+    ).rejects.toThrow("invalid_email_signature");
+    await expect(
+      verifyEmailEvent(raw, headers, "whsec_plJ3nmyCDGBKInavdOK15jsl", 1731705422000),
+    ).rejects.toThrow("invalid_email_signature");
+  });
+  it("records a verified email bounce once without storing recipient details", async () => {
+    env.APP_MODE = "live";
+    const key = Buffer.from("webhook-test-key");
+    env.RESEND_WEBHOOK_SECRET = "whsec_" + key.toString("base64");
+    const raw = JSON.stringify({
+      type: "email.bounced",
+      created_at: new Date(now).toISOString(),
+      data: {
+        email_id: "provider-email-id",
+        to: ["private-parent@example.test"],
+        subject: "PRIVATE_CHILD",
+      },
+    });
+    const id = "msg_test_bounce",
+      timestamp = String(Math.floor(now / 1000));
+    const signature = createHmac("sha256", key)
+      .update(`${id}.${timestamp}.${raw}`)
+      .digest("base64");
+    const request = () =>
+      new Request(env.APP_ORIGIN + "/api/resend/webhook", {
+        method: "POST",
+        headers: {
+          "svix-id": id,
+          "svix-timestamp": timestamp,
+          "svix-signature": `v1,wrong v1,${signature}`,
+        },
+        body: raw,
+      });
+    expect((await handleRequest(request(), env)).status).toBe(200);
+    expect((await handleRequest(request(), env)).status).toBe(200);
+    const events = (await db.prepare("SELECT * FROM email_events").all()).results;
+    expect(events).toHaveLength(1);
+    expect(events[0].type).toBe("email.bounced");
+    expect(JSON.stringify(events)).not.toMatch(/private-parent|PRIVATE_CHILD/);
+  });
+  it("rejects an unsigned email event", async () => {
+    env.APP_MODE = "live";
+    env.RESEND_WEBHOOK_SECRET = "whsec_dGVzdA==";
+    const request = new Request(env.APP_ORIGIN + "/api/resend/webhook", {
+      method: "POST",
+      body: "{}",
+    });
+    expect((await handleRequest(request, env)).status).toBe(400);
+    expect((await db.prepare("SELECT * FROM email_events").all()).results).toHaveLength(0);
+  });
+  it("requires authorization for provider-readiness reports and never returns keys", async () => {
+    env.RUNWAY_API_KEY = "PRIVATE_PROVIDER_KEY";
+    expect((await call("/admin/readiness")).status).toBe(401);
+    const r = await handleRequest(
+      new Request(env.APP_ORIGIN + "/api/admin/readiness", {
+        headers: { Authorization: "Bearer test-admin" },
+      }),
+      env,
+    );
+    expect(r.status).toBe(200);
+    const text = await r.text();
+    expect(text).not.toContain("PRIVATE_PROVIDER_KEY");
+    expect(
+      JSON.parse(text).services.find((s: { name: string }) => s.name === "Runway video").configured,
+    ).toBe(true);
+  });
+  it("blocks restricted live Stripe keys before public launch", async () => {
+    env.APP_MODE = "live";
+    env.LIVE_TESTING = "true";
+    env.PAYMENTS_ENABLED = "true";
+    env.STRIPE_SECRET_KEY = "rk_live_testonly";
+    env.TURNSTILE_SECRET_KEY = "test";
+    const fetcher = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(Response.json({ success: true, hostname: "localhost" }));
+    const result = await call("/checkout", {
+      package: "single",
+      email: "parent@example.test",
+      consent: true,
+      warning: true,
+      turnstile: "test",
+    });
+    expect(result.status).toBe(403);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
   it("checks Stripe signature and timestamp", async () => {
     const raw = '{"id":"evt_test"}',
       t = String(Math.floor(now / 1000)),

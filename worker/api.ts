@@ -27,6 +27,8 @@ import {
 } from "./service";
 import { deleteSession } from "./jobs";
 import { providers } from "./providers";
+import { receiveEmailEvent } from "./email-webhook";
+import { serviceReadiness } from "./readiness";
 import type { Env, Job, Purchase, Session } from "./types";
 import { contribution } from "../src/lib/santa/experience";
 
@@ -135,6 +137,10 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 async function route(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url),
     path = url.pathname;
+  if (path === "/api/resend/webhook" && request.method === "POST") {
+    await receiveEmailEvent(request, env);
+    return response({ received: true });
+  }
   if (path === "/api/stripe/webhook" && request.method === "POST") {
     if (!env.STRIPE_WEBHOOK_SECRET || mockMode(env)) throw new HttpError(503, "webhook_disabled");
     const raw = await request.text();
@@ -190,6 +196,8 @@ async function route(request: Request, env: Env): Promise<Response> {
       retentionDays: config.retentionDays,
       turnstileSiteKey: env.TURNSTILE_SITE_KEY ?? "",
       paymentsEnabled: env.PAYMENTS_ENABLED === "true",
+      businessName: env.BUSINESS_NAME || "Santa Call",
+      supportEmail: z.email().safeParse(env.SUPPORT_EMAIL).success ? env.SUPPORT_EMAIL : "",
     });
   if (path === "/api/checkout" && request.method === "POST") {
     if (config.maintenance) throw new HttpError(503, "maintenance");
@@ -235,7 +243,9 @@ async function route(request: Request, env: Env): Promise<Response> {
     requireLive(env);
     if (env.PAYMENTS_ENABLED !== "true" || !env.STRIPE_SECRET_KEY)
       throw new HttpError(503, "payments_disabled");
-    if (env.STRIPE_SECRET_KEY.startsWith("sk_live_") && env.LAUNCH_APPROVED !== "true")
+    if (!/^(sk|rk)_(test|live)_/.test(env.STRIPE_SECRET_KEY))
+      throw new HttpError(503, "stripe_key_configuration");
+    if (/^(sk|rk)_live_/.test(env.STRIPE_SECRET_KEY) && env.LAUNCH_APPROVED !== "true")
       throw new HttpError(403, "live_payments_disabled");
     const form = new URLSearchParams({
       mode: "payment",
@@ -355,6 +365,8 @@ async function route(request: Request, env: Env): Promise<Response> {
     const supplied = request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? "";
     if (!env.ADMIN_TOKEN || !equal(supplied, env.ADMIN_TOKEN))
       throw new HttpError(401, "admin_required");
+    if (path === "/api/admin/readiness" && request.method === "GET")
+      return response(serviceReadiness(env));
     if (path === "/api/admin/cost" && request.method === "POST") {
       const data = z
         .object({
@@ -406,6 +418,9 @@ async function route(request: Request, env: Env): Promise<Response> {
       "SELECT p.package,COUNT(*) purchases,SUM(p.amount-p.refunded-ROUND(p.amount*0.029+30)-COALESCE((SELECT SUM(COALESCE(c.actual_cents,c.reserved_cents)) FROM costs c JOIN sessions s ON c.session_id=s.id WHERE s.purchase_id=p.id),0)) contribution_cents FROM purchases p GROUP BY p.package",
     ).all();
     const numbers = totals.results.map((r) => r.cents);
+    const emailDelivery = await env.DB.prepare(
+      "SELECT type,COUNT(*) count FROM email_events GROUP BY type",
+    ).all();
     const avg = numbers.length ? numbers.reduce((a, b) => a + b, 0) / numbers.length : 0;
     return response({
       config,
@@ -414,6 +429,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       sessions: sessions.results,
       costs: costs.results,
       jobMetrics,
+      emailDelivery: emailDelivery.results,
       contributionByPackage: contributionByPackage.results,
       averageCostCents: avg,
       p95CostCents: numbers[Math.max(0, Math.ceil(numbers.length * 0.95) - 1)] ?? 0,
