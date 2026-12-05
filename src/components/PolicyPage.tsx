@@ -51,8 +51,9 @@ export function PolicyPage({ kind }: { kind: PolicyKind }) {
               Speech recognition is provided through your browser; its processing depends on your
               browser and settings. Conversation text and optional parent context are sent to the
               configured AI provider, and Santa's reply is sent to the voice provider. The app does
-              not store raw audio or full conversation transcripts. It briefly retains the latest
-              reply to authorize voice playback.
+              not record or retain raw audio or full conversation transcripts. Audio-retention
+              opt-in is not available in this testing version. It briefly retains the latest reply
+              to authorize voice playback.
             </p>
             <p>
               A short gift description goes to the image and video providers. Payment processing,
@@ -89,6 +90,10 @@ export function PolicyPage({ kind }: { kind: PolicyKind }) {
               preparation and playback are outside the conversation allowance. A family pack
               contains six independent visits, which may be used separately. Unused credits
               currently have no expiry policy.
+            </p>
+            <p>
+              During private testing, a failed Runway task may show a generic clip clearly labeled
+              “TEST FAILSAFE VIDEO.” It is not personalized to the child’s wish.
             </p>
             <h2>Gift expectations</h2>
             <p>

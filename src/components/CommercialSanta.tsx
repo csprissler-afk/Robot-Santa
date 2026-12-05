@@ -400,6 +400,10 @@ export function CommercialSanta() {
                 All child details are optional and used just for this visit. Avoid addresses, school
                 names or sensitive details.
               </p>
+              <p className="parent-note">
+                For this test version, the microphone is used for speech recognition only. Audio is
+                not recorded or retained, and an audio-retention opt-in is not available yet.
+              </p>
               <div className="setup-grid">
                 <label>
                   First name or nickname
@@ -479,6 +483,10 @@ export function CommercialSanta() {
               <p>
                 A private copy of the generated image and video will be emailed to you so you have a
                 record of what your child was shown.
+              </p>
+              <p className="parent-note">
+                During testing, if Runway reports a failed video, a generic clip labeled TEST
+                FAILSAFE VIDEO may appear instead. It is not personalized to your child’s wish.
               </p>
             </section>
             <form

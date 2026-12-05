@@ -305,17 +305,32 @@ describe("asynchronous workshop", () => {
     expect(video).not.toHaveBeenCalled();
     expect((await db.prepare("SELECT status FROM sessions").first()).status).toBe("failed");
   });
-  it("restores a credit if Runway reports failure", async () => {
+  it("delivers the labeled test failsafe after a known Runway task failure", async () => {
     const { session: s } = await session();
     const started = await beginSession(env, s);
     await commitGift(env, started, surpriseGift());
     const provider = adapters.providers(env, config);
+    const email = vi.fn();
     vi.spyOn(adapters, "providers").mockReturnValue({
       ...provider,
       pollVideo: async () => ({ state: "failed" }),
+      email,
     });
     for (let i = 0; i < 3; i++) await processJob(env, s.id);
-    expect((await db.prepare("SELECT state FROM credits").first()).state).toBe("available");
+    const job = await db
+      .prepare("SELECT state,error FROM jobs WHERE session_id=?")
+      .bind(s.id)
+      .first();
+    expect(job).toEqual({ state: "ready", error: "video_failsafe" });
+    expect((await db.prepare("SELECT state FROM credits").first()).state).toBe("reserved");
+    const link = new URL(await signedMedia(env, s.id, "video"));
+    const redirect = await call(link.pathname.replace("/api", "") + link.search);
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get("location")).toBe(`${env.APP_ORIGIN}/test-failsafe.mp4`);
+    now += 180001;
+    await processJob(env, s.id);
+    expect((await db.prepare("SELECT state FROM credits").first()).state).toBe("consumed");
+    expect(email.mock.calls[0]?.[3]).toContain("generic TEST FAILSAFE VIDEO");
   });
   it("retries email with stable content and idempotency key without regenerating media", async () => {
     const { session: s } = await session();
@@ -336,6 +351,8 @@ describe("asynchronous workshop", () => {
     await processJob(env, s.id);
     expect(email).toHaveBeenCalledTimes(2);
     expect(email.mock.calls[0]).toEqual(email.mock.calls[1]);
+    expect(email.mock.calls[1]?.[3]).toContain("Visit summary");
+    expect(email.mock.calls[1]?.[3]).toContain("audio was not recorded or retained");
     expect((await db.prepare("SELECT state FROM credits").first()).state).toBe("consumed");
   });
   it("deletion during image generation does not resurrect private assets", async () => {

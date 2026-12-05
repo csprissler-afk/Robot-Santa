@@ -69,7 +69,7 @@ export async function processJob(env: Env, id: string) {
         .bind(id)
         .run();
       if (!submitting.meta.changes) return;
-      const bytes = await api.image(gift);
+      const bytes = await api.image(gift, id);
       if (!(await api.moderate(bytes, "image"))) {
         await failSession(env, id, "image_review_failed");
         return;
@@ -95,7 +95,7 @@ export async function processJob(env: Env, id: string) {
         .bind(id)
         .run();
       if (!submitting.meta.changes) return;
-      const task = await api.submitVideo(await signedMedia(env, id, "image", 900), gift);
+      const task = await api.submitVideo(await signedMedia(env, id, "image", 900), gift, id);
       await env.DB.prepare(
         "UPDATE jobs SET state='video_pending',task_id=?,locked_until=0 WHERE session_id=? AND state='video_submitting'",
       )
@@ -104,7 +104,13 @@ export async function processJob(env: Env, id: string) {
     } else if (job.state === "video_pending") {
       const result = await api.pollVideo(job.task_id!);
       if (result.state === "failed") {
-        await failSession(env, id, "video_failed");
+        // A known failed/cancelled Runway task may use the generic, clearly labelled
+        // test clip. Ambiguous submissions and moderation failures still fail closed.
+        await env.DB.prepare(
+          "UPDATE jobs SET state='ready',error='video_failsafe',locked_until=0 WHERE session_id=? AND state='video_pending'",
+        )
+          .bind(id)
+          .run();
         return;
       }
       if (result.state === "ready") {
@@ -182,14 +188,22 @@ export async function deliverKeepsakes(env: Env, id: string) {
     if (!html) {
       const image = await signedMedia(env, id, "image", 86400),
         video = await signedMedia(env, id, "video", 86400);
+      const setup = JSON.parse(session.setup);
+      const name = setup.name;
       const wish = gift.surprise
         ? "Santa showed a wrapped surprise without revealing its contents."
         : `Christmas wish: ${escape(gift.description)}. This is a workshop interpretation, not a promise of delivery.`;
-      const name = JSON.parse(session.setup).name;
+      const visitSummary = gift.surprise
+        ? "Santa and your child shared a friendly Christmas visit and explored a general workshop scene. The keepsake image shows a wrapped surprise."
+        : `Santa and your child shared a friendly Christmas visit about Christmas wishes. The workshop showed a playful, giant fantasy version of ${escape(gift.description)}.`;
+      const fallbackNotice =
+        job.error === "video_failsafe"
+          ? "The video is a generic TEST FAILSAFE VIDEO, not a personalized Runway scene."
+          : "The workshop video was generated for this visit.";
       const expectation = gift.surprise
         ? "Your child saw a wrapped surprise; no particular contents were revealed or promised."
         : "Your child may expect something similar on Christmas morning. Please keep this in mind when planning your Christmas purchases.";
-      html = `<p>Thank you for arranging a special visit with Santa${name ? ` for ${escape(name)}` : ""}!</p><p>${wish}</p><p><img src="${image}" width="640" alt="Workshop keepsake" /></p><p><a href="${video}">View and save workshop video</a></p><p><a href="${image}">Download photograph</a></p><p>${expectation}</p><p>Private links expire in 24 hours. Recover access on our website using your checkout email. Media is provisionally retained for ${config.retentionDays} days.</p><p>Merry Christmas from the North Pole!</p>`;
+      html = `<p>Thank you for arranging a special visit with Santa${name ? ` for ${escape(name)}` : ""}!</p><h2>Visit summary</h2><p>${visitSummary}</p><p>${wish}</p><p>${fallbackNotice}</p><p>Conversation audio was not recorded or retained. This testing version does not offer audio-retention opt-in.</p><p><img src="${image}" width="640" alt="Workshop keepsake" /></p><p><a href="${video}">View and save workshop video</a></p><p><a href="${image}">Download photograph</a></p><p>${expectation}</p><p>Private links expire in 24 hours. Recover access on our website using your checkout email. Media is provisionally retained for ${config.retentionDays} days.</p><p>Merry Christmas from the North Pole!</p>`;
       const saved = await env.DB.prepare(
         "UPDATE jobs SET email_html=? WHERE session_id=? AND email_html IS NULL AND state='ready'",
       )

@@ -23,8 +23,8 @@ export interface Providers {
     gift: Gift | null,
   ): Promise<{ text: string; usage: unknown }>;
   voice(text: string): Promise<{ audio: string; mode: string; usage: unknown }>;
-  image(gift: Gift): Promise<Uint8Array>;
-  submitVideo(imageUrl: string, gift: Gift): Promise<string>;
+  image(gift: Gift, variationSeed?: string): Promise<Uint8Array>;
+  submitVideo(imageUrl: string, gift: Gift, variationSeed?: string): Promise<string>;
   pollVideo(id: string): Promise<{ state: "pending" | "failed" | "ready"; bytes?: Uint8Array }>;
   moderate(bytes: Uint8Array, kind: "image" | "video"): Promise<boolean>;
   email(id: string, to: string, subject: string, html: string): Promise<{ id: string } | void>;
@@ -133,7 +133,7 @@ export function providers(env: Env, config: Config): Providers {
         usage: { characters: text.length },
       };
     },
-    async image(gift) {
+    async image(gift, variationSeed = "") {
       requireLive(env);
       if (!env.IMAGE_API_KEY || !env.IMAGE_BASE_URL || !(config.imageModel || env.IMAGE_MODEL))
         throw new Error("Image configuration required");
@@ -144,7 +144,7 @@ export function providers(env: Env, config: Config): Providers {
           headers: jsonHeaders(env.IMAGE_API_KEY),
           body: JSON.stringify({
             model: config.imageModel || env.IMAGE_MODEL,
-            prompt: workshopPrompt(gift),
+            prompt: workshopPrompt(gift, variationSeed),
             n: 1,
             size: config.imageSize,
           }),
@@ -156,11 +156,25 @@ export function providers(env: Env, config: Config): Providers {
       if (!encoded) throw new Error("Image adapter requires inline base64 output");
       return Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
     },
-    async submitVideo(imageUrl, gift) {
+    async submitVideo(imageUrl, gift, variationSeed = "") {
+      const videoBeats = [
+        "elves gently add sparkling ribbons",
+        "elves polish the creation while colorful confetti drifts by",
+        "elves wave as warm lights twinkle around the workbench",
+        "elves carefully decorate the creation with oversized bows",
+        "elves move a tiny ladder and admire their enormous creation",
+        "elves gently brush away snowflakes and hang festive garlands",
+      ];
+      let hash = 0;
+      for (const char of variationSeed) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+      const beat = videoBeats[hash % videoBeats.length]!;
+      const focal = gift.surprise
+        ? "a wrapped surprise present with its contents completely hidden"
+        : `an exaggerated, friendly fantasy-scale, toy-like version of ${gift.visual}, as big as a house`;
       const data = await runway("image_to_video", {
         model: config.videoModel,
         promptImage: imageUrl,
-        promptText: `Cheerful elves ${gift.surprise ? "tying a ribbon and finishing the wrapping" : "polishing and decorating"} ${gift.visual}. Subtle coherent movement, fixed camera, same gift throughout. No people other than friendly elves. Child-friendly.`,
+        promptText: `Cheerful friendly North Pole elves ${beat} around ${focal}. Small or youthful-looking fantasy elves are welcome when clearly depicted as elves. Subtle coherent movement, fixed camera, same scene throughout. Do not depict human children. No text or lettering. Whimsical and suitable for young children.`,
         ratio: config.videoRatio,
         duration: config.videoDuration,
       });

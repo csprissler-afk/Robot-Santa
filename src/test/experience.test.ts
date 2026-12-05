@@ -108,6 +108,15 @@ describe("sanitized gift interpretation", () => {
       expect(workshopPrompt(gift)).toContain(subject);
       expect(gift.visual).toMatch(/friendly/);
     });
+  it("makes requested gifts enormous and varies scenes by visit", () => {
+    const gift = identifyGift("a teddy bear", false, true)!;
+    const first = workshopPrompt(gift, "visit-one");
+    const second = workshopPrompt(gift, "visit-two");
+    expect(first).toContain("size of a house");
+    expect(first).toContain("Small or youthful-looking fantasy elves are welcome");
+    expect(first).toContain("Do not depict human children");
+    expect(first).not.toBe(second);
+  });
   it("accepts an explicit unfamiliar wish outside the opening question", () =>
     expect(identifyGift("I would like a marble run for Christmas")?.description).toBe(
       "marble run",

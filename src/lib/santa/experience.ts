@@ -146,8 +146,31 @@ export function identifyGift(
   };
 }
 
-export function workshopPrompt(gift: Gift): string {
-  return `Warm magical cinematic North Pole workshop, landscape 16:9. Cheerful friendly elves at a wooden toy-making bench, Christmas decorations, warm lighting and craft materials. Focal point: ${gift.visual}. Colours: ${gift.colours.join(", ") || "festive"}. No children, names, personal details or lettering. Whimsical, non-threatening, suitable for young children. No blood, gore, realistic violence, threatening expressions or adult content.`;
+const workshopVariations = [
+  "a towering present-sized sculpture beside a snowy workshop window",
+  "a whimsical parade of tiny helper elves around an enormous workbench",
+  "a moonlit toy-making corner filled with floating golden sparkles",
+  "a cheerful assembly line with colourful ribbons curling through the air",
+  "a festive workshop balcony overlooking reindeer and a snowy forest",
+  "a cozy candlelit workshop with giant candy-cane tools and oversized bows",
+  "a bright peppermint-coloured workshop with paper snowflakes drifting gently",
+  "a grand North Pole hall with toy-sized ladders climbing the giant creation",
+] as const;
+
+function variationFor(seed: string): string {
+  let hash = 0;
+  for (const char of seed) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return workshopVariations[hash % workshopVariations.length]!;
+}
+
+export function workshopPrompt(gift: Gift, variationSeed = ""): string {
+  const focal = gift.surprise
+    ? gift.visual
+    : `an exaggerated, friendly fantasy-scale version of ${gift.visual}, so enormous it is the size of a house; clearly imaginary, playful, soft-looking and toy-like`;
+  const visitVariation = variationSeed
+    ? `Create a fresh composition for this visit using variation key ${variationSeed.slice(-8)}; do not render the key as text.`
+    : "Create a fresh, distinctive composition.";
+  return `Warm magical cinematic North Pole workshop, landscape 16:9. ${variationFor(variationSeed)}. ${visitVariation} Cheerful friendly North Pole elves at a wooden toy-making bench, Christmas decorations, warm lighting and craft materials. Small or youthful-looking fantasy elves are welcome when clearly depicted as elves. Focal point: ${focal}. Colours: ${gift.colours.join(", ") || "festive"}. Do not depict human children. No names, personal details or lettering. Whimsical, non-threatening, suitable for young children. No blood, gore, realistic violence, threatening expressions or adult content.`;
 }
 
 export type Readiness = {

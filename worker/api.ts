@@ -349,6 +349,15 @@ async function route(request: Request, env: Env): Promise<Response> {
       job.created_at < Date.now() - config.retentionDays * 86400000
     )
       throw new HttpError(404, "media_not_found");
+    if (kind === "video" && job.error === "video_failsafe")
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${env.APP_ORIGIN}/test-failsafe.mp4`,
+          "Cache-Control": "private, no-store",
+          "Referrer-Policy": "no-referrer",
+        },
+      });
     const asset = await env.MEDIA.get((kind === "image" ? job.image_key : job.video_key) ?? "");
     if (!asset) throw new HttpError(404, "media_not_found");
     return new Response(asset.body, {

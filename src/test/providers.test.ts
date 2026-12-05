@@ -52,6 +52,10 @@ describe("live provider contracts with intercepted HTTP", () => {
       ratio: "1280:720",
       promptImage: "data:image/png;base64,AQID",
     });
+    expect(JSON.parse(init.body as string).promptText).toContain(
+      "Small or youthful-looking fantasy elves are welcome when clearly depicted as elves",
+    );
+    expect(JSON.parse(init.body as string).promptText).toContain("Do not depict human children");
     expect(init.headers).toMatchObject({ "X-Runway-Version": "2024-11-06" });
     expect(task).toBe("runway-task");
     expect(fetcher).toHaveBeenCalledTimes(1);

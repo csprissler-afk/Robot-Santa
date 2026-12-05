@@ -1,6 +1,8 @@
 # Santa Call commercial roadmap
 
-Status: **mocked commercial integration milestone; not launch-ready**. Branch: `development/commercial-experience`. No paid resources, live customer payments, or real media/email calls have been enabled.
+Status: **local provider-preview milestone; not launch-ready**. Branch: `development/commercial-experience`. Owner-run ElevenLabs and Runway sample generations are present in the ignored local provider studio. Live customer payments, Cloudflare staging, and customer media/email delivery are not enabled.
+
+Owner's starting experience decisions are recorded in [experience decisions](docs/experience-decisions.md): gift-led giant fantasy scenes, a fresh workshop variation per visit, a parent email summary, optional audio retention (off by default), and a visibly labeled test failsafe clip. The audio-retention lifecycle and human acceptance of the temporary failsafe remain outstanding.
 
 Owner-directed order (2 December): implement video/voice, payments/email, Cloudflare staging and draft policies first; conduct full experience and safety acceptance last. A local adult-only provider studio is available before the production moderation implementation. See [owner provider preview](docs/owner-provider-preview.md).
 
@@ -22,7 +24,7 @@ Owner-directed order (2 December): implement video/voice, payments/email, Cloudf
 - [x] Session-only parent name, age range, notes and overriding approved gift; English-only support is explicit.
 - [x] Simple short-answer gift recognition without a fixed gift catalogue, including "tyrannosaurus"; friendly depictions, parent override and one-gift commitment remain.
 - [x] Private R2 cache path and explicitly enabled ElevenLabs filler generation script.
-- [x] Local owner voice preview and model-appropriate ElevenLabs v3 settings; credentials and real voice samples remain pending.
+- [x] Local owner voice preview and model-appropriate ElevenLabs v3 settings; owner has generated a local voice sample. Commercial voice rights and final owner review remain pending.
 - [ ] Owner microphone acceptance. Do not replace working recognition before reported issues.
 - [ ] Live conversation quality, simple gift-answer acceptance and provider prompt-injection testing.
 - [ ] Generate and approve licensed ElevenLabs filler clips after expenditure authorization.
@@ -30,13 +32,18 @@ Owner-directed order (2 December): implement video/voice, payments/email, Cloudf
 ## Phase 3 — Workshop
 
 - [x] Provider interfaces, mock image/animation and configurable direct image/Runway adapters.
+- [x] Gift media prompts use an exaggerated giant fantasy-scale portrayal and per-visit scene/action variation.
 - [x] One immutable media sequence, parent-approved choice, no-gift delayed job at 90 seconds, wrapped-present fallback.
 - [x] D1 job/outbox state, Queue consumer/cron recovery, bounded polling retries and no blind duplicate submissions.
 - [x] Private storage, expiring signed links and fail-closed image/video moderation contract.
 - [x] Video-first presentation, still reveal and farewell; clearly labeled mock animation.
-- [x] Failed purchased delivery restores credit; failed email preserves delivered keepsake access.
+- [x] Known terminal Runway task failure uses a generic, prominently labeled test failsafe clip; email calls it non-personalized. Ambiguous submissions and moderation failures still fail closed.
+- [x] Other failed purchased delivery restores credit; failed email preserves delivered keepsake access.
 - [x] Local Runway preview accepts uploaded/generated workshop stills, persists task IDs, resumes polling and limits submissions; previews are explicitly unreviewed and never delivered to customers.
 - [ ] **Blocked at provider setup:** implement and independently review actual multimodal moderation behind the adapter contract. Missing configuration rejects live media.
+- [x] Parent email visit summary without a full transcript; report current raw-audio retention status accurately.
+- [ ] Add an unchecked parent audio-retention choice only alongside secure recording storage, expiry, access control and deletion. Current browser speech recognition does not record audio.
+- [ ] Owner visually accepts the temporary generic test fallback before staging use; replace it before public launch.
 - [ ] **Blocked at credentials/approval:** Runway/image quality, exact model compatibility, 16:9 support, measured latency and failures on staging.
 
 ## Phase 4 — Commercial functionality
@@ -47,6 +54,7 @@ Owner-directed order (2 December): implement video/voice, payments/email, Cloudf
 - [x] Atomic reserve/restore/consume; serialized family use; secure purchase recovery, HttpOnly cookies and remaining-credit UI.
 - [x] Refresh recovery without resetting allowance; media continues after browser closure.
 - [x] Stable idempotent Resend delivery, expiring image/video links, wrapped-surprise wording and optional nickname.
+- [x] Parent email includes a short visit summary, selected gift and accurate notice that this testing version does not retain audio.
 - [x] Stripe refund event ledger and credit freeze; no automatic monetary refunds.
 - [ ] Stripe sandbox, receipts, actual inbox delivery, bounce monitoring and domain verification.
 - [x] Signed, idempotent Resend delivery/bounce event ingestion and admin event counts; deployment and actual event acceptance remain pending.
