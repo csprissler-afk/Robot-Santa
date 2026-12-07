@@ -53,6 +53,10 @@ download() {
 }
 download "Soul-AILab/SoulX-FlashHead-1_3B" "$MODELS_DIR/SoulX-FlashHead-1_3B"
 download "facebook/wav2vec2-base-960h" "$MODELS_DIR/wav2vec2-base-960h"
-if [ ! -e "$OAC_DIR/models" ]; then ln -s "$MODELS_DIR" "$OAC_DIR/models"; fi
+# Upstream ships a real models/ dir (put_models_here.txt only), so replace it with the link.
+if [ "$(readlink -f "$OAC_DIR/models" 2>/dev/null)" != "$(readlink -f "$MODELS_DIR")" ]; then
+  rm -rf "$OAC_DIR/models"
+  ln -s "$MODELS_DIR" "$OAC_DIR/models"
+fi
 
 exec python "$OAC_DIR/server.py"
