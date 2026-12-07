@@ -48,12 +48,19 @@ export function PolicyPage({ kind }: { kind: PolicyKind }) {
             </p>
             <h2>Conversation and providers</h2>
             <p>
-              Speech recognition is provided through your browser; its processing depends on your
-              browser and settings. Conversation text and optional parent context are sent to the
-              configured AI provider, and Santa's reply is sent to the voice provider. The app does
-              not record or retain raw audio or full conversation transcripts. Audio-retention
-              opt-in is not available in this testing version. It briefly retains the latest reply
-              to authorize voice playback.
+              Santa appears in a live video call. While the call is open, your child's microphone
+              sound streams over an encrypted WebRTC connection to Santa's avatar server, which
+              performs real-time speech recognition and animates Santa's lip-synced replies. The
+              audio is processed in memory only: it is never recorded, stored or retained, and is
+              not used to train models. Typing to Santa is always available instead of speaking, and
+              the microphone can be muted at any time. Santa listens while he is not talking; a
+              parent can stop him mid-sentence with the “Stop Santa talking” button.
+            </p>
+            <p>
+              The recognized words and optional parent context are sent to the configured AI
+              provider, and Santa's reply is sent to the voice provider to create his voice. The app
+              does not keep full conversation transcripts; it briefly retains the latest reply so
+              the conversation can continue. Audio-retention opt-in is not available.
             </p>
             <p>
               A short gift description goes to the image and video providers. Payment processing,
@@ -94,6 +101,14 @@ export function PolicyPage({ kind }: { kind: PolicyKind }) {
             <p>
               During private testing, a failed Runway task may show a generic clip clearly labeled
               “TEST FAILSAFE VIDEO.” It is not personalized to the child’s wish.
+            </p>
+            <h2>The live Santa video call</h2>
+            <p>
+              Santa is an AI-animated character shown in a real-time video call. Starting the call
+              asks for microphone access; the sound streams over an encrypted connection for live
+              speech recognition and is never recorded or stored. If the microphone is unavailable
+              or declined, your child can type instead. If Santa's video line is busy, the visit is
+              not started and can be tried again later.
             </p>
             <h2>Gift expectations</h2>
             <p>

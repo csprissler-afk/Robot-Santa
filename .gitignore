@@ -39,3 +39,7 @@ coverage/
 # Local secrets written by `elevenlabs onboard`
 /.env
 codex-session-*.md
+
+# Python bytecode (avatar-service tests)
+__pycache__/
+*.pyc

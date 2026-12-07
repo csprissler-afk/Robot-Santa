@@ -13,6 +13,9 @@
     "PAYMENTS_ENABLED": "false",
     "LAUNCH_APPROVED": "false",
     "LIVE_TESTING": "false",
+    // Public HTTPS URL of the OpenAvatarChat + SoulX-FlashHead GPU pod (see docs/soulx-openavatar-setup.md).
+    // AVATAR_SERVICE_SECRET is a Wrangler secret: `wrangler secret put AVATAR_SERVICE_SECRET` — never commit it.
+    "AVATAR_SERVICE_URL": "https://REPLACE_WITH_AVATAR_SERVICE_URL",
   },
   "d1_databases": [
     {

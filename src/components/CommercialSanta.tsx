@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
-import { SantaCall } from "./SantaCall";
-import type { CommercialCall } from "./SantaCall";
+import { SoulXSantaCall, type SoulXCall } from "./SoulXSantaCall";
 import type { ParentSetup } from "@/lib/santa/experience";
 import santaImage from "@/assets/santa.webp.asset.json";
 import "@/commercial.css";
@@ -206,10 +205,7 @@ export function CommercialSanta() {
   const [config, setConfig] = useState<Settings | null>(null),
     [parent, setParent] = useState<Parent | null>(null);
   const [visit, setVisit] = useState<State | null>(null),
-    [call, setCall] = useState<CommercialCall | null>(null),
-    [portalImage, setPortalImage] = useState<string | null>(null),
-    [portalPhase, setPortalPhase] = useState<"peek" | "expand" | null>(null),
-    [preloadVideo, setPreloadVideo] = useState<string | null>(null),
+    [call, setCall] = useState<SoulXCall | null>(null),
     [fromPortal, setFromPortal] = useState(false);
   const [email, setEmail] = useState(""),
     [pack, setPack] = useState<"single" | "family">("single");
@@ -237,72 +233,49 @@ export function CommercialSanta() {
     const state = (await api(`/sessions/${id}`)) as State;
     setVisit(state);
     if (["conversation", "reserved"].includes(state.status)) {
+      // One coordinator for every way a call can end, so nothing unmounts Santa mid-sentence.
       let transitioning = false;
-      let peekTimer: ReturnType<typeof setTimeout> | undefined;
+      const leave = async (fadeIn: boolean): Promise<boolean> => {
+        transitioning = true;
+        try {
+          await api(`/sessions/${id}/end`, {}).catch(() => undefined);
+          // Signed image/video come straight from the Worker, never via the GPU host.
+          const next = await api(`/sessions/${id}`);
+          setFromPortal(fadeIn);
+          setVisit(next);
+          setCall(null);
+          return true;
+        } catch {
+          transitioning = false;
+          return false; // SoulXSantaCall shows retry / back-to-parent controls
+        }
+      };
       setCall({
-        startedAt: state.startedAt,
-        duration: state.duration,
+        sessionId: id,
         silence: state.silence,
-        talk: (data) => api(`/sessions/${id}/turn`, data),
-        speak: (data) => api(`/sessions/${id}/voice`, data),
-        onBegin: () => api(`/sessions/${id}/begin`, {}),
-        onClosingStart: (previewImage?: string, previewVideo?: string) => {
-          if (previewVideo) setPreloadVideo(previewVideo);
-          if (peekTimer) clearTimeout(peekTimer);
-          peekTimer = setTimeout(() => {
-            setPortalImage(previewImage || "/santa-scene/poster.jpg");
-            setPortalPhase("peek");
-          }, 2700);
-        },
-        onTransition: (previewImage?: string, previewVideo?: string) => {
+        api,
+        onTransition: () => leave(true),
+        onEnd: () => leave(false),
+        onLeave: () => {
           transitioning = true;
-          if (peekTimer) clearTimeout(peekTimer);
-          if (previewVideo) setPreloadVideo(previewVideo);
-          setPortalImage(previewImage || "/santa-scene/poster.jpg");
-          setPortalPhase("expand");
-          const wait = new Promise((resolve) => setTimeout(resolve, 1500));
-          const finish = api(`/sessions/${id}/end`, {}).then(() => api(`/sessions/${id}`));
-          void Promise.all([wait, finish])
-            .then(([, next]) => {
-              setFromPortal(true);
-              setVisit(next);
-              setCall(null);
-              setPortalImage(null);
-              setPortalPhase(null);
-              setPreloadVideo(null);
-            })
-            .catch(() => {
-              transitioning = false;
-              setPortalImage(null);
-              setPortalPhase(null);
-              setPreloadVideo(null);
-              setMessage("Reconnecting your saved visit…");
-            });
-        },
-        onEnd: () => {
-          if (peekTimer) clearTimeout(peekTimer);
-          setFromPortal(false);
-          setPortalImage(null);
-          setPortalPhase(null);
-          setPreloadVideo(null);
-          void api(`/sessions/${id}/end`, {})
-            .then(() => api(`/sessions/${id}`))
-            .then((next) => {
-              setVisit(next);
-              setCall(null);
-            })
-            .catch(() => setMessage("Reconnecting your saved visit…"));
+          setCall(null);
+          setVisit(null);
+          void refreshParent();
         },
         onTick: async () => {
           if (transitioning) return;
           try {
             const next = await api(`/sessions/${id}`);
             if (transitioning) return;
-            if (!["conversation", "reserved"].includes(next.status)) {
+            if (next.status === "failed") {
+              // Refund or failure: nothing to finish, show the parent message now.
+              transitioning = true;
               setVisit(next);
               setCall(null);
               return;
             }
+            // Time is up (workshop/complete): let Santa finish, then the call hands off.
+            if (!["conversation", "reserved"].includes(next.status)) return { ended: true };
             return {
               duration: next.duration,
               readyForWorkshop: Boolean(next.readyForWorkshop),
@@ -369,16 +342,7 @@ export function CommercialSanta() {
     }
   }
   if (admin) return <Admin onReturn={() => setAdmin(false)} />;
-  if (call)
-    return (
-      <SantaCall
-        key={visit!.id}
-        experience={call}
-        portalImage={portalImage}
-        portalPhase={portalPhase}
-        preloadVideo={preloadVideo}
-      />
-    );
+  if (call) return <SoulXSantaCall key={call.sessionId} call={call} />;
   if (visit)
     return (
       <Workshop
@@ -491,8 +455,10 @@ export function CommercialSanta() {
                 names or sensitive details.
               </p>
               <p className="parent-note">
-                For this test version, the microphone is used for speech recognition only. Audio is
-                not recorded or retained, and an audio-retention opt-in is not available yet.
+                During the live video call, your child’s microphone sound streams over an encrypted
+                WebRTC connection to Santa’s avatar server for real-time speech recognition and
+                lip-synced replies. Audio is never recorded, stored or retained, and typing is
+                always available instead of speaking.
               </p>
               <div className="setup-grid">
                 <label>
@@ -632,14 +598,15 @@ export function CommercialSanta() {
                   onChange={(e) => setConsent(e.target.checked)}
                 />
                 I am the parent or authorized guardian, will supervise this AI entertainment
-                experience, and consent to processing this child’s conversation and optional details
-                to provide it.
+                experience, and consent to processing this child’s live microphone audio (streamed,
+                never recorded), conversation and optional details to provide it.
               </label>
               <p className="parent-note">
-                Speech recognition stays in the browser. Replies are processed by AI and voice
-                providers. We do not store raw recordings or full transcripts. Optional notes are
-                temporary; keepsakes are provisionally retained for {config.retentionDays} days and
-                can be deleted from the parent area.
+                During the live call, microphone sound streams over encrypted WebRTC to Santa’s
+                avatar server for real-time speech recognition; replies are processed by AI and
+                voice providers. Audio is never recorded or stored, and we do not keep full
+                transcripts. Optional notes are temporary; keepsakes are provisionally retained for{" "}
+                {config.retentionDays} days and can be deleted from the parent area.
               </p>
               <Verification siteKey={config.turnstileSiteKey} onToken={setVerification} />
               <button

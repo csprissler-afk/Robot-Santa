@@ -27,6 +27,7 @@ export function serviceReadiness(env: Partial<Env>) {
     ["Turnstile", ["TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"]],
     ["Administration", ["ADMIN_TOKEN", "MEDIA_SIGNING_SECRET"]],
     ["Media moderation", moderationKeys],
+    ["SoulX / OpenAvatarChat GPU", ["AVATAR_SERVICE_URL", "AVATAR_SERVICE_SECRET"]],
   ];
   return {
     note: "Configuration presence only; does not verify account access or purchase API calls.",

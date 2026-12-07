@@ -288,11 +288,14 @@ export async function turn(
       answer = CLOSING;
     if (!readyForWorkshop && conversationPhase(s.started_at, Date.now(), effectiveDuration).ended)
       throw new HttpError(409, "conversation_ended");
-    await env.DB.prepare(
-      "UPDATE sessions SET last_reply=? WHERE id=? AND turn_lock=? AND status='conversation'",
+    const stored = await env.DB.prepare(
+      "UPDATE sessions SET last_reply=? WHERE id=? AND turn_lock=? AND status='conversation' AND deleted_at IS NULL",
     )
       .bind(answer, s.id, lock)
       .run();
+    // Ended, refunded or deleted while the model was answering: never deliver the reply.
+    if (!stored.meta.changes)
+      throw Object.assign(new HttpError(409, "conversation_ended"), { revoked: true });
     let previewImage: string | undefined;
     let previewVideo: string | undefined;
     if (readyForWorkshop && env.MEDIA_SIGNING_SECRET) {

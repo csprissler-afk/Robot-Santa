@@ -60,6 +60,10 @@ export interface Env {
   MEDIA_SIGNING_SECRET?: string;
   BUSINESS_NAME?: string;
   SUPPORT_EMAIL?: string;
+  /** HTTPS base URL of the OpenAvatarChat + SoulX-FlashHead GPU service (no trailing slash). */
+  AVATAR_SERVICE_URL?: string;
+  /** Shared bearer secret between this Worker and the GPU avatar service (Wrangler secret). */
+  AVATAR_SERVICE_SECRET?: string;
 }
 export type Purchase = {
   id: string;

@@ -29,6 +29,17 @@ import { deleteSession } from "./jobs";
 import { adultUnreviewedVideoAllowed, providers } from "./providers";
 import { receiveEmailEvent } from "./email-webhook";
 import { serviceReadiness } from "./readiness";
+import {
+  avatarConfig,
+  avatarOffer,
+  bridgeGreeting,
+  bridgeGreetingSchema,
+  bridgeTurn,
+  bridgeTurnSchema,
+  OFFER_BODY_LIMIT,
+  offerSchema,
+  requireAvatarBridge,
+} from "./avatar";
 import type { Env, Job, Purchase, Session } from "./types";
 import { contribution } from "../src/lib/santa/experience";
 
@@ -50,9 +61,9 @@ const response = (data: unknown, status = 200, headers: Record<string, string> =
       ...headers,
     },
   });
-async function body(request: Request) {
+async function body(request: Request, limit = 16000) {
   const raw = await request.text();
-  if (raw.length > 16000) throw new HttpError(413, "request_too_large");
+  if (raw.length > limit) throw new HttpError(413, "request_too_large");
   return JSON.parse(raw);
 }
 async function turnstile(request: Request, env: Env, value: string) {
@@ -185,6 +196,15 @@ async function route(request: Request, env: Env): Promise<Response> {
     await fulfillPayment(env, event);
     return response({ received: true });
   }
+  // Server-to-server bridge for the GPU avatar pod: bearer-authenticated, no cookies, no Origin.
+  if (path === "/api/avatar/turn" && request.method === "POST") {
+    requireAvatarBridge(request, env);
+    return response(await bridgeTurn(env, bridgeTurnSchema.parse(await body(request))));
+  }
+  if (path === "/api/avatar/greeting" && request.method === "POST") {
+    requireAvatarBridge(request, env);
+    return response(await bridgeGreeting(env, bridgeGreetingSchema.parse(await body(request))));
+  }
   if (!["GET", "HEAD"].includes(request.method)) sameOrigin(request, env);
   const config = await configuration(env);
   const stagingFreeTest =
@@ -226,7 +246,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     await env.DB.prepare(
       "INSERT INTO orders(id,package,amount,credits,consent_version,created_at) VALUES(?,?,?,?,?,?)",
     )
-      .bind(id, data.package, amount, credits, "parent-warning-and-processing-v1", Date.now())
+      .bind(id, data.package, amount, credits, "parent-warning-and-processing-v2", Date.now())
       .run();
     if (mockMode(env) || stagingFreeTest) {
       await fulfillPayment(env, {
@@ -494,12 +514,19 @@ async function route(request: Request, env: Env): Promise<Response> {
       .parse(await body(request));
     return response(await reserveSession(env, purchase.id, data.requestId, data.setup, config));
   }
-  const match = /^\/api\/sessions\/([a-f0-9]{64})(?:\/(begin|turn|voice|end|cancel|delete))?$/.exec(
-    path,
-  );
+  const match =
+    /^\/api\/sessions\/([a-f0-9]{64})(?:\/(begin|turn|voice|end|cancel|delete|avatar\/config|avatar\/offer))?$/.exec(
+      path,
+    );
   if (match) {
     const s = await getSession(env, match[1]!, purchase.id);
     const action = match[2];
+    if (action === "avatar/config" && request.method === "GET")
+      return response(await avatarConfig(env, s));
+    if (action === "avatar/offer" && request.method === "POST")
+      return response(
+        await avatarOffer(env, s, offerSchema.parse(await body(request, OFFER_BODY_LIMIT + 1000))),
+      );
     if (!action && request.method === "GET") {
       const state = await tickSession(env, s);
       const job = state.job;

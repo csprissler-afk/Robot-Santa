@@ -1,0 +1,63 @@
+# Santa live call: OpenAvatarChat 0.6.0 + SoulX-FlashHead 1.3B Lite.
+# Secrets are NEVER placed here; they come from the pod environment:
+#   AVATAR_SERVICE_SECRET, SANTA_API_BASE_URL, ELEVENLABS_API_KEY, ELEVENLABS_VOICE_ID,
+#   optional ELEVENLABS_MODEL, TURN_SERVER_URLS, TURN_USERNAME, TURN_CREDENTIAL.
+default:
+  logger:
+    log_level: "WARNING"
+  service:
+    host: "0.0.0.0"
+    port: 8282
+    # TLS is terminated by RunPod / the reverse proxy. For direct TLS set
+    # AVATAR_CERT_FILE and AVATAR_KEY_FILE in the environment instead.
+    cert_file: ""
+    cert_key: ""
+  chat_engine:
+    model_root: "models"
+    concurrent_limit: 1 # one live Santa per GPU (FlashHead VRAM)
+    handler_search_path:
+      - "src/handlers"
+    handler_configs:
+      RtcClient:
+        module: client/rtc_client/client_handler_rtc
+        connection_ttl: 360 # longest visit is 180 s + 120 s waitForVideo, plus setup
+        output_video_fps: 25 # MUST equal FlashHead.fps for correct lip-sync PTS
+      InterruptHandler:
+        module: logic/interrupt/interrupt_handler
+      # Half-duplex: upstream Silero pauses the mic while Santa's playback is active (echo-safe
+      # for children on speakers). Interrupting Santa is the parent's "Stop Santa" button.
+      SileroVad:
+        module: vad/silerovad/vad_handler_silero
+        speaking_threshold: 0.5
+        start_delay: 2048
+        end_delay: 8000 # ~500 ms pause so young children are not cut off mid-sentence
+        buffer_look_back: 5000
+        speech_padding: 512
+      SenseVoice:
+        enabled: True
+        # Santa wrapper: upstream SenseVoice with child-audio disk dumping removed (never use
+        # asr/sensevoice/asr_handler_sensevoice directly; it writes dump_talk_audio.pcm).
+        module: asr/santa_sensevoice/asr_handler_santa_sensevoice
+        model_name: "iic/SenseVoiceSmall"
+      SantaBridgeLLM:
+        enabled: True
+        module: llm/santa_bridge/llm_handler_santa_bridge
+        request_timeout: 12.0
+        history_length: 8
+      ElevenLabsTTS:
+        enabled: True
+        module: tts/elevenlabs_tts/tts_handler_elevenlabs
+        sample_rate: 24000
+        model_id: "eleven_flash_v2_5" # overridden by ELEVENLABS_MODEL when set
+        request_timeout: 20.0
+      FlashHead:
+        module: avatar/flashhead/avatar_handler_flashhead
+        ckpt_dir: "models/SoulX-FlashHead-1_3B"
+        wav2vec_dir: "models/wav2vec2-base-960h"
+        model_type: "lite"
+        cond_image_path: "assets/santa_reference.jpg"
+        fps: 25
+        base_seed: 42
+        use_face_crop: false
+        debug: false
+        idle_noise_amplitude: 0.003
