@@ -111,6 +111,21 @@ try {
     `HTTP ${resendProbe.status}, error=${resendProbeBody?.error ?? "non-json"}`,
   );
 
+  for (const avatarPath of ["/api/avatar/turn", "/api/avatar/greeting"]) {
+    const avatarProbe = await fetch(`${baseUrl}${avatarPath}`, {
+      method: "POST",
+      redirect: "manual",
+      body: "{}",
+    });
+    const avatarProbeBody = await avatarProbe.json().catch(() => null);
+    record(
+      `Avatar bridge ${avatarPath} bypasses Access and rejects unauthenticated requests`,
+      "staging-http",
+      [401, 503].includes(avatarProbe.status) && Boolean(avatarProbeBody?.error),
+      `HTTP ${avatarProbe.status}, error=${avatarProbeBody?.error ?? "non-json"}`,
+    );
+  }
+
   // 3. Indexing exclusion & authenticated same-origin checks
   const robots = await req("/robots.txt");
   const robotsText = await robots.res.text();

@@ -38,7 +38,18 @@ Browser (SoulXSantaCall)                 Cloudflare Worker                     G
   When a cap is reached the conversation continues with captions only.
 - Signed workshop media URLs are never sent to the pod.
 
-## 1. Build the image
+## 1. Build the image (or boot directly on a stock RunPod pod)
+
+### Option A: Zero-Docker direct boot on a stock RunPod CUDA 12.8 pod (fastest from Windows)
+Pick any **RunPod RTX 4090 / L40S** template with **PyTorch / CUDA 12.8**, attach a **≥50 GB persistent Volume mounted at `/workspace`**, expose HTTP port **`8282`**, set the environment variables in Section 2, and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/csprissler-afk/Robot-Santa/development/commercial-experience/avatar-service/scripts/bootstrap-runpod-direct.sh | bash
+```
+
+First boot installs OpenAvatarChat `0.6.0` (`b28cc347`) + our Santa overlay into `/workspace/oac` and caches model weights in `/workspace/models`; subsequent pod starts reuse `/workspace` and launch quickly.
+
+### Option B: Pre-built Docker image
 
 ```bash
 docker build -t santa-avatar:0.6.0 -f avatar-service/Dockerfile avatar-service
@@ -46,8 +57,8 @@ docker build -t santa-avatar:0.6.0 -f avatar-service/Dockerfile avatar-service
 
 The Dockerfile pins OpenAvatarChat tag `0.6.0` (commit `b28cc347…`), installs the FlashHead,
 SenseVoice and Silero dependencies with the upstream installer, then overlays
-`handlers/llm/santa_bridge`, `handlers/tts/elevenlabs_tts`, `config/santa_soulx_openavatar.yaml`,
-`server.py` and `assets/santa_reference.jpg`. Push it to a private registry.
+`handlers/llm/santa_bridge`, `handlers/tts/elevenlabs_tts`, `handlers/asr/santa_sensevoice`,
+`config/santa_soulx_openavatar.yaml`, `server.py` and `assets/santa_reference.jpg`. Push it to a private registry.
 
 ## 2. Create the GPU pod (RunPod example)
 
