@@ -8,6 +8,15 @@ export function serviceReadiness(env: Partial<Env>) {
       !/^(replace_|select_|https:\/\/your-|https:\/\/REPLACE_)/i.test(value)
     );
   };
+  const moderationProvider =
+    (env.MODERATION_PROVIDER ?? "").trim().toLowerCase() ||
+    (present("SIGHTENGINE_API_USER") && !present("MODERATION_URL") ? "sightengine" : "custom");
+  const moderationKeys: (keyof Env)[] =
+    moderationProvider === "sightengine"
+      ? ["SIGHTENGINE_API_USER", "SIGHTENGINE_API_SECRET"]
+      : moderationProvider === "custom"
+        ? ["MODERATION_URL", "MODERATION_API_KEY"]
+        : ["MODERATION_PROVIDER"];
   const services: [string, (keyof Env)[]][] = [
     ["ElevenLabs voice", ["ELEVENLABS_API_KEY"]],
     ["Runway video", ["RUNWAY_API_KEY"]],
@@ -17,14 +26,20 @@ export function serviceReadiness(env: Partial<Env>) {
     ["Parent email", ["RESEND_API_KEY", "EMAIL_FROM", "RESEND_WEBHOOK_SECRET"]],
     ["Turnstile", ["TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"]],
     ["Administration", ["ADMIN_TOKEN", "MEDIA_SIGNING_SECRET"]],
-    ["Final media review (later)", ["MODERATION_URL", "MODERATION_API_KEY"]],
+    ["Media moderation", moderationKeys],
   ];
   return {
     note: "Configuration presence only; does not verify account access or purchase API calls.",
     services: services.map(([name, keys]) => ({
       name,
-      configured: keys.every(present),
-      missing: keys.filter((key) => !present(key)),
+      configured:
+        name === "Media moderation" && !["custom", "sightengine"].includes(moderationProvider)
+          ? false
+          : keys.every(present),
+      missing:
+        name === "Media moderation" && !["custom", "sightengine"].includes(moderationProvider)
+          ? [`unsupported MODERATION_PROVIDER=${moderationProvider}`]
+          : keys.filter((key) => !present(key)),
     })),
     stripeMode: /^(sk|rk)_test_/.test(env.STRIPE_SECRET_KEY ?? "")
       ? "sandbox"

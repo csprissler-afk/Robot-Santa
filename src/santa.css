@@ -10,10 +10,35 @@
 .santa-app main { width: min(1500px, 100%); padding: 22px clamp(16px, 4vw, 64px) 36px; margin: auto; }
 .santa-app header { display: flex; align-items: center; gap: 12px; margin: 0 0 22px; color: #f2d4a0; font-family: Georgia, serif; font-size: 1.35rem; }
 .seal { border: 1px solid #8e6650; color: #ffd785; border-radius: 50%; display: grid; place-content: center; width: 36px; height: 36px; }
-.santa-app header button { margin-left: auto; }
+.santa-app header .header-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .call { display: grid; grid-template-columns: 2.1fr minmax(275px, 1fr); gap: 14px; align-items: stretch; }
 .scene { align-self: start; position: relative; overflow: hidden; aspect-ratio: 3 / 2; border-radius: 22px; background: #351817; border: 1px solid #906449; box-shadow: 0 20px 65px #090304a1; }
-.scene img, .scene canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
+.scene img, .scene canvas, .scene .moving-santa { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
+.scene .moving-santa { opacity: 0; transition: opacity 420ms ease; pointer-events: none; }
+.scene .moving-santa.is-active { opacity: 1; }
+.scene.is-workshop [data-id="portrait"], .scene.is-workshop [data-id="avatar"] { display: none; }
+.workshop-portal { position: fixed; inset: 0; z-index: 50; pointer-events: none; background: rgba(7, 22, 18, 0); }
+.workshop-portal.is-expand { animation: portal-backdrop 1.5s ease forwards; }
+.workshop-portal-frame { position: fixed; right: 28px; bottom: 28px; width: min(380px, 44vw); height: min(214px, 25vw); border-radius: 18px; overflow: hidden; border: 2px solid #f2c776; box-shadow: 0 18px 60px rgba(0, 0, 0, 0.72), 0 0 36px rgba(242, 199, 118, 0.42); background: #071e18; }
+.workshop-portal.is-peek .workshop-portal-frame { animation: portal-peek-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.workshop-portal.is-expand .workshop-portal-frame { animation: portal-expand 1.5s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+.workshop-portal-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.workshop-portal-label { position: absolute; left: 14px; bottom: 12px; padding: 6px 12px; border-radius: 999px; background: rgba(16, 45, 39, 0.88); color: #ffe5b4; font-size: .82rem; border: 1px solid rgba(242, 199, 118, 0.45); }
+.workshop-portal.is-expand .workshop-portal-label { animation: portal-label-fade 1.5s ease forwards; }
+@keyframes portal-peek-in {
+  0% { opacity: 0; transform: scale(0.76) translateY(14px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+@keyframes portal-backdrop { 0% { background: rgba(7, 22, 18, 0); } 80%, 100% { background: rgba(7, 22, 18, 0.96); } }
+@keyframes portal-expand {
+  0% { right: 28px; bottom: 28px; width: min(380px, 44vw); height: min(214px, 25vw); border-radius: 18px; opacity: 1; }
+  85%, 100% { right: 0; bottom: 0; width: 100vw; height: 100vh; border-radius: 0; opacity: 1; }
+}
+@keyframes portal-label-fade { 0%, 40% { opacity: 1; } 78%, 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .workshop-portal, .workshop-portal-frame, .workshop-portal-label { animation: none !important; }
+  .workshop-portal.is-expand .workshop-portal-frame { inset: 0; width: 100vw; height: 100vh; border-radius: 0; }
+}
 .scene::after { content: ""; position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 -55px 80px -40px #130907a6; }
 .call-state { display: flex; z-index: 1; align-items: center; gap: 8px; position: absolute; left: 15px; top: 15px; padding: 9px 13px; color: #fff7eb; font-size: .82rem; border: 1px solid #fff2d63d; border-radius: 999px; background: #180d0be8; }
 .call-state span { background: #ffcf79; width: 9px; height: 9px; border-radius: 50%; }

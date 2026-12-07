@@ -20,6 +20,8 @@ export const GREETING =
   "Ho, ho, ho! Merry Christmas! I'm so glad you came to visit me. What would you like for Christmas this year?";
 export const CLOSING =
   "What a lovely visit! Let's peek into the workshop. Christmas wishes are wonderful, but gifts are always a surprise.";
+export const WORKSHOP_TRANSITION =
+  "It sounds like you've been very good this year, so I'm going to give you a special peek at my workshop!";
 export const FILLERS = [
   "It's quite all right to just listen. One of my elves put a bow on his own hat this morning!",
   "Do you know what Rudolph likes to eat? Crunchy carrots are a favourite!",

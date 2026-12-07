@@ -22,7 +22,7 @@
       "migrations_dir": "migrations",
     },
   ],
-  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "REPLACE_WITH_PRIVATE_R2_BUCKET" }],
+  "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "santa-call-media-staging" }],
   "queues": {
     "producers": [{ "binding": "JOBS", "queue": "santa-call-jobs-staging" }],
     "consumers": [

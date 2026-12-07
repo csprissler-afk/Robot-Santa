@@ -77,6 +77,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { name: "referrer", content: "no-referrer" },
+      { name: "robots", content: "noindex, nofollow, noarchive" },
       { title: "Santa Call" },
       { name: "description", content: "A pretend video call with Santa for children." },
       { name: "author", content: "Lovable" },

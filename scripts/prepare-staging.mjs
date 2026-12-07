@@ -20,11 +20,28 @@ const schema = z
     deadLetterQueueName: resource,
     businessName: z.string().min(1).max(100),
     supportEmail: z.union([z.email(), z.literal("")]),
+    turnstileSiteKey: z.string().max(120).optional().default(""),
+    emailFrom: z.string().max(200).optional().default(""),
+    aiBaseUrl: z.string().max(200).optional().default(""),
+    aiModel: z.string().max(100).optional().default(""),
+    imageBaseUrl: z.string().max(200).optional().default(""),
+    imageModel: z.string().max(100).optional().default(""),
+    moderationProvider: z.string().max(40).optional().default(""),
   })
   .refine(
     (v) => v.hostname === v.zoneName || v.hostname.endsWith("." + v.zoneName),
     "Hostname must belong to the configured zone",
   );
+const modeFlagIndex = process.argv.indexOf("--mode");
+const requestedMode = modeFlagIndex >= 0 ? process.argv[modeFlagIndex + 1] : "mock";
+if (!["mock", "live-testing", "live-testing-free"].includes(requestedMode))
+  throw new Error(
+    "Unsupported --mode. Use 'mock' (default), 'live-testing', or 'live-testing-free'.",
+  );
+const liveTesting = requestedMode === "live-testing" || requestedMode === "live-testing-free";
+const freeTestPass = requestedMode === "live-testing-free";
+const adultUnreviewedVideo = freeTestPass && process.argv.includes("--adult-unreviewed-video");
+
 try {
   const settings = schema.parse(JSON.parse(await readFile(".local/staging.json", "utf8")));
   const load = async (file) => {
@@ -44,16 +61,30 @@ try {
   api.routes = [{ pattern: `${settings.hostname}/api/*`, zone_name: settings.zoneName }];
   web.routes = [{ pattern: `${settings.hostname}/*`, zone_name: settings.zoneName }];
   web.assets.directory = "../../.output/public";
+  web.vars = {
+    ...web.vars,
+    ENABLE_LEGACY_UNMETERED_DEMO: "false",
+    LAUNCH_APPROVED: "false",
+  };
   api.vars = {
     ...api.vars,
     APP_ORIGIN: `https://${settings.hostname}`,
-    APP_MODE: "mock",
-    ALLOW_MOCK: "true",
-    LIVE_TESTING: "false",
-    PAYMENTS_ENABLED: "false",
+    APP_MODE: liveTesting ? "live" : "mock",
+    ALLOW_MOCK: liveTesting ? "false" : "true",
+    LIVE_TESTING: liveTesting ? "true" : "false",
+    PAYMENTS_ENABLED: requestedMode === "live-testing" ? "true" : "false",
+    STAGING_FREE_TEST: freeTestPass ? "true" : "false",
+    ADULT_TESTING_UNREVIEWED_VIDEO: adultUnreviewedVideo ? "true" : "false",
     LAUNCH_APPROVED: "false",
     BUSINESS_NAME: settings.businessName,
     SUPPORT_EMAIL: settings.supportEmail,
+    ...(settings.turnstileSiteKey ? { TURNSTILE_SITE_KEY: settings.turnstileSiteKey } : {}),
+    ...(settings.emailFrom ? { EMAIL_FROM: settings.emailFrom } : {}),
+    ...(settings.aiBaseUrl ? { AI_BASE_URL: settings.aiBaseUrl } : {}),
+    ...(settings.aiModel ? { AI_MODEL: settings.aiModel } : {}),
+    ...(settings.imageBaseUrl ? { IMAGE_BASE_URL: settings.imageBaseUrl } : {}),
+    ...(settings.imageModel ? { IMAGE_MODEL: settings.imageModel } : {}),
+    ...(settings.moderationProvider ? { MODERATION_PROVIDER: settings.moderationProvider } : {}),
   };
   api.d1_databases = [
     {
@@ -71,7 +102,7 @@ try {
   await writeFile(".local/deployment/api.json", JSON.stringify(api, null, 2));
   await writeFile(".local/deployment/frontend.json", JSON.stringify(web, null, 2));
   console.log(
-    "Prepared .local/deployment/api.json and frontend.json. No resources created and nothing deployed. Protect the staging hostname with Cloudflare Access before publishing.",
+    `Prepared .local/deployment/api.json and frontend.json (mode: ${requestedMode}, LAUNCH_APPROVED=false). No resources created and nothing deployed. Protect the staging hostname with Cloudflare Access before publishing.`,
   );
   console.log(
     `Review existing resources and proxied DNS for ${settings.hostname}, then apply D1 migrations before deploying the API.`,

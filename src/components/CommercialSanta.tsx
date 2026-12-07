@@ -28,6 +28,8 @@ type State = {
   image: string | null;
   video: string | null;
   emailState: string;
+  creditRestored?: boolean;
+  unreviewedAdultVideo?: boolean;
 };
 type Settings = {
   mode: string;
@@ -38,6 +40,7 @@ type Settings = {
   retentionDays: number;
   turnstileSiteKey: string;
   paymentsEnabled: boolean;
+  stagingFreeTest?: boolean;
 };
 const money = (cents: number) =>
   new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" }).format(cents / 100);
@@ -65,7 +68,15 @@ function Verification({ siteKey, onToken }: { siteKey: string; onToken: (value: 
   return <div id="parent-verification" />;
 }
 
-export function Workshop({ state, onReturn }: { state: State; onReturn: () => void }) {
+export function Workshop({
+  state,
+  onReturn,
+  fadeIn = false,
+}: {
+  state: State;
+  onReturn: () => void;
+  fadeIn?: boolean;
+}) {
   const [stage, setStage] = useState<"waiting" | "video" | "image" | "farewell">("waiting");
   const [playError, setPlayError] = useState(false);
   useEffect(() => {
@@ -80,7 +91,7 @@ export function Workshop({ state, onReturn }: { state: State; onReturn: () => vo
   }, [stage, state.mock]);
   const failed = state.status === "failed";
   return (
-    <div className="parent-app workshop">
+    <div className={`parent-app workshop${fadeIn ? " workshop-fade-in" : ""}`}>
       <main>
         <p className="eyebrow">A little North Pole magic</p>
         <h1>
@@ -99,8 +110,9 @@ export function Workshop({ state, onReturn }: { state: State; onReturn: () => vo
               Christmas be full of kindness and wonder!
             </p>
             <p className="parent-note">
-              For parents: personalized keepsakes could not be delivered. Your visit credit has been
-              restored.
+              {state.creditRestored === false
+                ? "For parents: personalized keepsakes could not be delivered for this refunded purchase."
+                : "For parents: personalized keepsakes could not be delivered. Your visit credit has been restored."}
             </p>
             <button onClick={onReturn}>Return to parent area</button>
           </>
@@ -121,10 +133,17 @@ export function Workshop({ state, onReturn }: { state: State; onReturn: () => vo
                 </div>
               ) : (
                 <>
+                  {state.unreviewedAdultVideo && (
+                    <p className="demo-notice">
+                      Unreviewed adult staging preview · video moderation is disabled for adult
+                      testing only
+                    </p>
+                  )}
                   <video
                     controls
                     autoPlay
                     playsInline
+                    poster={state.image ?? undefined}
                     src={state.video!}
                     onEnded={() => setStage("image")}
                     onError={() => setPlayError(true)}
@@ -140,6 +159,9 @@ export function Workshop({ state, onReturn }: { state: State; onReturn: () => vo
                         }}
                       >
                         Try playback again
+                      </button>{" "}
+                      <button onClick={() => setStage("image")}>
+                        Continue to your workshop picture
                       </button>
                     </p>
                   )}
@@ -184,7 +206,11 @@ export function CommercialSanta() {
   const [config, setConfig] = useState<Settings | null>(null),
     [parent, setParent] = useState<Parent | null>(null);
   const [visit, setVisit] = useState<State | null>(null),
-    [call, setCall] = useState<CommercialCall | null>(null);
+    [call, setCall] = useState<CommercialCall | null>(null),
+    [portalImage, setPortalImage] = useState<string | null>(null),
+    [portalPhase, setPortalPhase] = useState<"peek" | "expand" | null>(null),
+    [preloadVideo, setPreloadVideo] = useState<string | null>(null),
+    [fromPortal, setFromPortal] = useState(false);
   const [email, setEmail] = useState(""),
     [pack, setPack] = useState<"single" | "family">("single");
   const [warning, setWarning] = useState(false),
@@ -210,7 +236,9 @@ export function CommercialSanta() {
   async function loadVisit(id: string) {
     const state = (await api(`/sessions/${id}`)) as State;
     setVisit(state);
-    if (["conversation", "reserved"].includes(state.status))
+    if (["conversation", "reserved"].includes(state.status)) {
+      let transitioning = false;
+      let peekTimer: ReturnType<typeof setTimeout> | undefined;
       setCall({
         startedAt: state.startedAt,
         duration: state.duration,
@@ -218,7 +246,45 @@ export function CommercialSanta() {
         talk: (data) => api(`/sessions/${id}/turn`, data),
         speak: (data) => api(`/sessions/${id}/voice`, data),
         onBegin: () => api(`/sessions/${id}/begin`, {}),
+        onClosingStart: (previewImage?: string, previewVideo?: string) => {
+          if (previewVideo) setPreloadVideo(previewVideo);
+          if (peekTimer) clearTimeout(peekTimer);
+          peekTimer = setTimeout(() => {
+            setPortalImage(previewImage || "/santa-scene/poster.jpg");
+            setPortalPhase("peek");
+          }, 2700);
+        },
+        onTransition: (previewImage?: string, previewVideo?: string) => {
+          transitioning = true;
+          if (peekTimer) clearTimeout(peekTimer);
+          if (previewVideo) setPreloadVideo(previewVideo);
+          setPortalImage(previewImage || "/santa-scene/poster.jpg");
+          setPortalPhase("expand");
+          const wait = new Promise((resolve) => setTimeout(resolve, 1500));
+          const finish = api(`/sessions/${id}/end`, {}).then(() => api(`/sessions/${id}`));
+          void Promise.all([wait, finish])
+            .then(([, next]) => {
+              setFromPortal(true);
+              setVisit(next);
+              setCall(null);
+              setPortalImage(null);
+              setPortalPhase(null);
+              setPreloadVideo(null);
+            })
+            .catch(() => {
+              transitioning = false;
+              setPortalImage(null);
+              setPortalPhase(null);
+              setPreloadVideo(null);
+              setMessage("Reconnecting your saved visit…");
+            });
+        },
         onEnd: () => {
+          if (peekTimer) clearTimeout(peekTimer);
+          setFromPortal(false);
+          setPortalImage(null);
+          setPortalPhase(null);
+          setPreloadVideo(null);
           void api(`/sessions/${id}/end`, {})
             .then(() => api(`/sessions/${id}`))
             .then((next) => {
@@ -227,18 +293,26 @@ export function CommercialSanta() {
             })
             .catch(() => setMessage("Reconnecting your saved visit…"));
         },
-        onTick: () => {
-          void api(`/sessions/${id}`)
-            .then((next) => {
-              if (!["conversation", "reserved"].includes(next.status)) {
-                setVisit(next);
-                setCall(null);
-              }
-            })
-            .catch(() => {});
+        onTick: async () => {
+          if (transitioning) return;
+          try {
+            const next = await api(`/sessions/${id}`);
+            if (transitioning) return;
+            if (!["conversation", "reserved"].includes(next.status)) {
+              setVisit(next);
+              setCall(null);
+              return;
+            }
+            return {
+              duration: next.duration,
+              readyForWorkshop: Boolean(next.readyForWorkshop),
+            };
+          } catch {
+            return;
+          }
         },
       });
-    else setCall(null);
+    } else setCall(null);
   }
   useEffect(() => {
     void (async () => {
@@ -295,12 +369,23 @@ export function CommercialSanta() {
     }
   }
   if (admin) return <Admin onReturn={() => setAdmin(false)} />;
-  if (call) return <SantaCall key={visit!.id} experience={call} />;
+  if (call)
+    return (
+      <SantaCall
+        key={visit!.id}
+        experience={call}
+        portalImage={portalImage}
+        portalPhase={portalPhase}
+        preloadVideo={preloadVideo}
+      />
+    );
   if (visit)
     return (
       <Workshop
         state={visit}
+        fadeIn={fromPortal}
         onReturn={() => {
+          setFromPortal(false);
           setVisit(null);
           void refreshParent();
         }}
@@ -317,6 +402,11 @@ export function CommercialSanta() {
         </header>
         {config?.mode === "mock" && (
           <p className="demo-notice">Preview mode · no payment, paid API calls or email delivery</p>
+        )}
+        {config?.stagingFreeTest && (
+          <p className="demo-notice">
+            Private live-provider staging · real AI, voice, media &amp; email, no retail fee charged
+          </p>
         )}
         <section className="parent-hero">
           <div>
@@ -558,12 +648,14 @@ export function CommercialSanta() {
                   busy ||
                   !warning ||
                   !consent ||
-                  (config.mode !== "mock" && !config.paymentsEnabled)
+                  (config.mode !== "mock" && !config.paymentsEnabled && !config.stagingFreeTest)
                 }
               >
                 {config.mode === "mock"
                   ? "Try the demo experience"
-                  : `Continue to secure checkout · ${money(pack === "single" ? config.singlePrice : config.familyPrice)}`}
+                  : config.stagingFreeTest
+                    ? "Start private staging test · no charge"
+                    : `Continue to secure checkout · ${money(pack === "single" ? config.singlePrice : config.familyPrice)}`}
               </button>
             </form>
           </>

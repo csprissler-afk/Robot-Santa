@@ -1,6 +1,6 @@
 param(
   [Parameter(Mandatory=$true)]
-  [ValidateSet('voice','video','image','conversation','payments','email')]
+  [ValidateSet('voice','video','image','conversation','payments','email','moderation','turnstile','admin','access','cloudflare')]
   [string]$Service
 )
 $ErrorActionPreference = 'Stop'
@@ -13,10 +13,15 @@ $settings = @{
   conversation = @('AI_API_KEY','AI_BASE_URL','AI_MODEL')
   payments = @('STRIPE_SECRET_KEY','STRIPE_WEBHOOK_SECRET')
   email = @('RESEND_API_KEY','RESEND_WEBHOOK_SECRET','EMAIL_FROM')
+  moderation = @('SIGHTENGINE_API_USER','SIGHTENGINE_API_SECRET','MODERATION_URL','MODERATION_API_KEY')
+  turnstile = @('TURNSTILE_SITE_KEY','TURNSTILE_SECRET_KEY')
+  admin = @('ADMIN_TOKEN','MEDIA_SIGNING_SECRET')
+  access = @('CF_ACCESS_CLIENT_ID','CF_ACCESS_CLIENT_SECRET')
+  cloudflare = @('CLOUDFLARE_API_TOKEN')
 }
 $lines = if (Test-Path -LiteralPath $targetFile) { @(Get-Content -LiteralPath $targetFile) } else { @() }
 foreach ($setting in $settings[$Service]) {
-  $isSecret = $setting -match '(KEY|SECRET)$'
+  $isSecret = $setting -match '(KEY|SECRET|TOKEN)$'
   if ($isSecret) {
     $secureValue = Read-Host "$setting (hidden; Enter keeps existing value)" -AsSecureString
     $pointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureValue)

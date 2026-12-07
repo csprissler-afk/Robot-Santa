@@ -53,3 +53,21 @@ it("accurately explains a failure and restored credit to the parent", () => {
   );
   expect(screen.getByText(/credit has been restored/)).toBeDefined();
 });
+it("does not claim credit restoration after a refunded failure", () => {
+  render(
+    <Workshop
+      state={{ ...state, status: "failed", mediaState: "failed", creditRestored: false }}
+      onReturn={() => {}}
+    />,
+  );
+  expect(screen.getByText(/refunded purchase/)).toBeDefined();
+  expect(screen.queryByText(/credit has been restored/)).toBeNull();
+});
+it("offers a picture fallback if video playback errors", () => {
+  const { container } = render(<Workshop state={state} onReturn={() => {}} />);
+  fireEvent.error(container.querySelector("video")!);
+  fireEvent.click(screen.getByText("Continue to your workshop picture"));
+  expect(container.querySelector("img")?.getAttribute("src")).toBe("/private-image");
+  fireEvent.click(screen.getByText("Say goodbye to Santa"));
+  expect(screen.getByText("Merry Christmas!")).toBeDefined();
+});

@@ -31,6 +31,8 @@ export interface Env {
   LIVE_TESTING?: string;
   PAYMENTS_ENABLED?: string;
   LAUNCH_APPROVED?: string;
+  STAGING_FREE_TEST?: string;
+  ADULT_TESTING_UNREVIEWED_VIDEO?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;
   RESEND_API_KEY?: string;
@@ -46,8 +48,12 @@ export interface Env {
   IMAGE_API_KEY?: string;
   IMAGE_BASE_URL?: string;
   IMAGE_MODEL?: string;
+  MODERATION_PROVIDER?: string;
   MODERATION_URL?: string;
   MODERATION_API_KEY?: string;
+  SIGHTENGINE_API_USER?: string;
+  SIGHTENGINE_API_SECRET?: string;
+  MODERATION_MAX_INLINE_BYTES?: string;
   ADMIN_TOKEN?: string;
   TURNSTILE_SECRET_KEY?: string;
   TURNSTILE_SITE_KEY?: string;

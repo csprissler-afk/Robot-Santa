@@ -732,6 +732,39 @@ describe("authorization and costs", () => {
     expect(await reserveCost(env, s.id, "one", "image", 5)).toBe(true);
     await expect(reserveCost(env, s.id, "two", "video", 1)).rejects.toThrow("spending_limit");
   });
+  it("enforces an aggregate reservation cap across days and sessions", async () => {
+    const first = await session();
+    const second = await session();
+    env.APP_MODE = "live";
+    await db
+      .prepare("UPDATE limits SET daily_cents=500,aggregate_cents=500,session_cents=300")
+      .run();
+    expect(await reserveCost(env, first.session.id, "agg-1", "video", 300)).toBe(true);
+    now += 86400000;
+    expect(await reserveCost(env, second.session.id, "agg-2", "video", 200)).toBe(true);
+    await expect(reserveCost(env, second.session.id, "agg-3", "email", 1)).rejects.toThrow(
+      "spending_limit",
+    );
+  });
+  it("preserves the aggregate reservation cap when admin config omits aggregateLimitCents", async () => {
+    const res = await handleRequest(
+      new Request(env.APP_ORIGIN + "/api/admin/config", {
+        method: "POST",
+        headers: {
+          Origin: env.APP_ORIGIN,
+          Authorization: "Bearer test-admin",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ singlePrice: 349 }),
+      }),
+      env,
+    );
+    expect(res.status).toBe(200);
+    const lim = await db
+      .prepare("SELECT aggregate_cents FROM limits WHERE id=1")
+      .first<{ aggregate_cents: number | null }>();
+    expect(lim?.aggregate_cents).toBe(500);
+  });
   it("a duplicated cost reservation at the budget limit is idempotent", async () => {
     const { session: s } = await session();
     env.APP_MODE = "live";
@@ -757,5 +790,337 @@ describe("authorization and costs", () => {
       .run();
     expect((await call("/access", { token: raw })).status).toBe(200);
     expect((await call("/access", { token: raw })).status).toBe(401);
+  });
+  it("sets X-Robots-Tag noindex headers on API and signed media responses", async () => {
+    const configRes = await call("/config");
+    expect(configRes.headers.get("X-Robots-Tag")).toContain("noindex");
+    const { session: s } = await session();
+    await beginSession(env, s);
+    await commitGift(
+      env,
+      await db.prepare("SELECT * FROM sessions WHERE id=?").bind(s.id).first<Session>()!,
+      identifyGift("a blue tyrannosaurus")!,
+    );
+    for (let i = 0; i < 4; i++) await processJob(env, s.id);
+    const mediaUrl = await signedMedia(env, s.id, "image", 60);
+    const mediaRes = await handleRequest(new Request(mediaUrl), env);
+    expect(mediaRes.status).toBe(200);
+    expect(mediaRes.headers.get("X-Robots-Tag")).toContain("noindex");
+  });
+  it("rejects tampered, wrong-kind, and expired signed media links and revokes access on deletion", async () => {
+    const { session: s } = await session();
+    await beginSession(env, s);
+    await commitGift(
+      env,
+      await db.prepare("SELECT * FROM sessions WHERE id=?").bind(s.id).first<Session>()!,
+      identifyGift("a blue tyrannosaurus")!,
+    );
+    for (let i = 0; i < 4; i++) await processJob(env, s.id);
+    const valid = new URL(await signedMedia(env, s.id, "image", 60));
+    expect((await handleRequest(new Request(valid.toString()), env)).status).toBe(200);
+    const tamperedSig = new URL(valid.toString());
+    tamperedSig.searchParams.set("signature", "0".repeat(64));
+    expect((await handleRequest(new Request(tamperedSig.toString()), env)).status).toBe(403);
+    const tamperedExpiry = new URL(valid.toString());
+    tamperedExpiry.searchParams.set("expires", String(now + 999999));
+    expect((await handleRequest(new Request(tamperedExpiry.toString()), env)).status).toBe(403);
+    const wrongKind = valid.toString().replace("/image?", "/video?");
+    expect((await handleRequest(new Request(wrongKind), env)).status).toBe(403);
+    now += 61000;
+    expect((await handleRequest(new Request(valid.toString()), env)).status).toBe(403);
+    now -= 61000;
+    await deleteSession(env, s.id);
+    expect((await handleRequest(new Request(valid.toString()), env)).status).toBe(404);
+  });
+  it("fails closed on video moderation rejection and restores the visit credit", async () => {
+    const { purchase: pid, session: s } = await session();
+    await beginSession(env, s);
+    await commitGift(
+      env,
+      await db.prepare("SELECT * FROM sessions WHERE id=?").bind(s.id).first<Session>()!,
+      identifyGift("a blue tyrannosaurus")!,
+    );
+    vi.spyOn(adapters, "providers").mockReturnValue({
+      conversation: vi.fn(),
+      voice: vi.fn(),
+      image: vi.fn(async () => new Uint8Array([137, 80, 78, 71])),
+      submitVideo: vi.fn(async () => "task-mod-reject"),
+      pollVideo: vi.fn(async () => ({
+        state: "ready" as const,
+        bytes: new Uint8Array([0, 0, 0, 24]),
+      })),
+      moderate: vi.fn(async (_bytes, kind) => kind === "image"),
+      email: vi.fn(),
+    });
+    for (let i = 0; i < 4; i++) await processJob(env, s.id);
+    const job = await db
+      .prepare("SELECT state,error,video_key FROM jobs WHERE session_id=?")
+      .bind(s.id)
+      .first<Job>();
+    expect(job?.state).toBe("failed");
+    expect(job?.error).toBe("video_review_failed");
+    expect(job?.video_key).toBeNull();
+    const credit = await db
+      .prepare("SELECT state FROM credits WHERE purchase_id=?")
+      .bind(pid)
+      .first<{ state: string }>();
+    expect(credit?.state).toBe("available");
+  });
+  it("completes six sequential visits on one family-pack purchase and denies a seventh", async () => {
+    const p = await purchase(6);
+    const cookie = await parentCookie(env, p.id);
+    for (let visitNum = 1; visitNum <= 6; visitNum++) {
+      const parentBefore = await (await call("/parent", undefined, cookie)).json();
+      expect(parentBefore.remaining).toBe(7 - visitNum);
+      const created = await (
+        await call("/sessions", { requestId: `family-visit-req-${visitNum}-000000`, setup }, cookie)
+      ).json();
+      // Serialized family rule: requesting a second visit while one is active returns the active visit.
+      const concurrent = await (
+        await call("/sessions", { requestId: `family-visit-other-${visitNum}-0000`, setup }, cookie)
+      ).json();
+      expect(concurrent.id).toBe(created.id);
+      expect((await call(`/sessions/${created.id}/begin`, {}, cookie)).status).toBe(200);
+      expect(
+        (
+          await call(
+            `/sessions/${created.id}/turn`,
+            { text: "I want a blue tyrannosaurus", history: [] },
+            cookie,
+          )
+        ).status,
+      ).toBe(200);
+      for (let i = 0; i < 4; i++) await processJob(env, created.id);
+      expect((await call(`/sessions/${created.id}/end`, {}, cookie)).status).toBe(200);
+      const finalState = await (await call(`/sessions/${created.id}`, undefined, cookie)).json();
+      expect(finalState.status).toBe("complete");
+      expect(finalState.mediaState).toBe("ready");
+      await processJob(env, created.id);
+    }
+    const parentAfter = await (await call("/parent", undefined, cookie)).json();
+    expect(parentAfter.remaining).toBe(0);
+    expect(parentAfter.visits).toHaveLength(6);
+    const seventh = await call(
+      "/sessions",
+      { requestId: "family-visit-req-7-000000", setup },
+      cookie,
+    );
+    expect(seventh.status).toBe(409);
+  });
+  it("tolerates transient Runway poll errors without discarding a paid task or resubmitting", async () => {
+    const { session: s } = await session();
+    await beginSession(env, s);
+    await commitGift(
+      env,
+      await db.prepare("SELECT * FROM sessions WHERE id=?").bind(s.id).first<Session>()!,
+      identifyGift("a blue tyrannosaurus")!,
+    );
+    const submitVideo = vi.fn(async () => "paid-runway-task");
+    const pollVideo = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("provider_http_502"))
+      .mockRejectedValueOnce(new Error("provider_http_503"))
+      .mockResolvedValueOnce({
+        state: "ready" as const,
+        bytes: new Uint8Array([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 1, 2, 3, 4]),
+      });
+    vi.spyOn(adapters, "providers").mockReturnValue({
+      conversation: vi.fn(),
+      voice: vi.fn(),
+      image: vi.fn(async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4])),
+      submitVideo,
+      pollVideo,
+      moderate: vi.fn(async () => true),
+      email: vi.fn(),
+    });
+    for (let i = 0; i < 6; i++) await processJob(env, s.id);
+    const job = await db
+      .prepare("SELECT state,task_id,video_key FROM jobs WHERE session_id=?")
+      .bind(s.id)
+      .first<Job>();
+    expect(submitVideo).toHaveBeenCalledTimes(1);
+    expect(pollVideo).toHaveBeenCalledTimes(3);
+    expect(job?.state).toBe("ready");
+    expect(job?.task_id).toBe("paid-runway-task");
+    expect(job?.video_key).toBeTruthy();
+  });
+  it("reports creditRestored=false when a Stripe refund fails a reserved session before any job exists", async () => {
+    const p = await purchase(1);
+    await db
+      .prepare("UPDATE purchases SET payment_intent='pi_refund_early' WHERE id=?")
+      .bind(p.id)
+      .run();
+    const s = await reserveSession(env, p.id, token(), setup, config);
+    const cookie = await parentCookie(env, p.id);
+    env.APP_MODE = "live";
+    env.STRIPE_WEBHOOK_SECRET = "whsec_refund";
+    const raw = JSON.stringify({
+      id: "evt_refund_early",
+      type: "charge.refunded",
+      livemode: false,
+      data: { object: { payment_intent: "pi_refund_early", amount_refunded: 349 } },
+    });
+    const t = String(Math.floor(now / 1000));
+    const sig = await hmac("whsec_refund", `${t}.${raw}`);
+    const webhookRes = await handleRequest(
+      new Request(env.APP_ORIGIN + "/api/stripe/webhook", {
+        method: "POST",
+        headers: { "stripe-signature": `t=${t},v1=${sig}` },
+        body: raw,
+      }),
+      env,
+    );
+    expect(webhookRes.status).toBe(200);
+    const state = await (await call(`/sessions/${s.id}`, undefined, cookie)).json();
+    expect(state.status).toBe("failed");
+    expect(state.creditRestored).toBe(false);
+  });
+  it("keeps a ready failsafe visit intact if JOBS.send fails right after marking video_failsafe", async () => {
+    const { session: s } = await session();
+    await beginSession(env, s);
+    await commitGift(
+      env,
+      (await db.prepare("SELECT * FROM sessions WHERE id=?").bind(s.id).first<Session>())!,
+      identifyGift("a blue tyrannosaurus")!,
+    );
+    await db
+      .prepare(
+        "UPDATE jobs SET state='video_pending',task_id='t_fail',attempts=1 WHERE session_id=?",
+      )
+      .bind(s.id)
+      .run();
+    env.JOBS.send = vi.fn(async () => {
+      throw new Error("queue_unavailable");
+    });
+    vi.spyOn(adapters, "providers").mockReturnValue({
+      conversation: vi.fn(),
+      voice: vi.fn(),
+      image: vi.fn(),
+      submitVideo: vi.fn(),
+      pollVideo: vi.fn(async () => ({ state: "failed" as const })),
+      moderate: vi.fn(),
+      email: vi.fn(),
+    });
+    await processJob(env, s.id);
+    const job = await db
+      .prepare("SELECT state,error FROM jobs WHERE session_id=?")
+      .bind(s.id)
+      .first<Job>();
+    const updated = await db
+      .prepare("SELECT status FROM sessions WHERE id=?")
+      .bind(s.id)
+      .first<Session>();
+    expect(job?.state).toBe("ready");
+    expect(job?.error).toBe("video_failsafe");
+    expect(updated?.status).toBe("conversation");
+  });
+  it("continues conversation while video is pending and transitions smoothly once ready after minChatSeconds", async () => {
+    await db
+      .prepare("INSERT INTO configuration(id,value) VALUES(1,?)")
+      .bind(JSON.stringify({ waitForVideo: true, minChatSeconds: 35, fallbackAt: 20 }))
+      .run();
+    const { session: s } = await session();
+    await beginSession(env, s);
+    await commitGift(
+      env,
+      (await db.prepare("SELECT * FROM sessions WHERE id=?").bind(s.id).first<Session>())!,
+      identifyGift("a blue tyrannosaurus")!,
+    );
+    await db.prepare("UPDATE jobs SET state='video_pending' WHERE session_id=?").bind(s.id).run();
+    now += 40000;
+    const stillWaiting = await turn(
+      env,
+      (await db.prepare("SELECT * FROM sessions WHERE id=?").bind(s.id).first<Session>())!,
+      "How fast is your sleigh?",
+      [],
+    );
+    expect(stillWaiting.transitionToWorkshop).toBeUndefined();
+    await db
+      .prepare(
+        "UPDATE jobs SET state='ready', image_key='sessions/test/image.png', video_key='sessions/test/video.mp4' WHERE session_id=?",
+      )
+      .bind(s.id)
+      .run();
+    const readyTurn = await turn(
+      env,
+      (await db.prepare("SELECT * FROM sessions WHERE id=?").bind(s.id).first<Session>())!,
+      "Do reindeer like carrots?",
+      [],
+    );
+    expect(readyTurn.transitionToWorkshop).toBe(true);
+    expect(readyTurn.text).toContain("special peek at my workshop");
+    expect(readyTurn.previewImage).toMatch(
+      /\/api\/media\/.+\/image\?expires=\d+&signature=[0-9a-f]+/,
+    );
+    expect(readyTurn.previewVideo).toMatch(
+      /\/api\/media\/.+\/video\?expires=\d+&signature=[0-9a-f]+/,
+    );
+  });
+  it("keeps Santa talking past 180s while waitForVideo is true and the video is still rendering", async () => {
+    await db
+      .prepare("INSERT INTO configuration(id,value) VALUES(1,?)")
+      .bind(JSON.stringify({ waitForVideo: true, minChatSeconds: 60, fallbackAt: 20 }))
+      .run();
+    const { session: s } = await session();
+    await beginSession(env, s);
+    await commitGift(
+      env,
+      (await db.prepare("SELECT * FROM sessions WHERE id=?").bind(s.id).first<Session>())!,
+      identifyGift("a red bicycle")!,
+    );
+    await db.prepare("UPDATE jobs SET state='video_pending' WHERE session_id=?").bind(s.id).run();
+    now += 195000;
+    const extendedTurn = await turn(
+      env,
+      (await db.prepare("SELECT * FROM sessions WHERE id=?").bind(s.id).first<Session>())!,
+      "Tell me about Rudolph!",
+      [],
+    );
+    expect(extendedTurn.transitionToWorkshop).toBeUndefined();
+    expect(extendedTurn.text).not.toContain("gifts are always a surprise");
+    await db
+      .prepare(
+        "UPDATE jobs SET state='ready', image_key='sessions/test/image.png', video_key='sessions/test/video.mp4' WHERE session_id=?",
+      )
+      .bind(s.id)
+      .run();
+    const closingTurn = await turn(
+      env,
+      (await db.prepare("SELECT * FROM sessions WHERE id=?").bind(s.id).first<Session>())!,
+      "Is snow cold at the North Pole?",
+      [],
+    );
+    expect(closingTurn.transitionToWorkshop).toBe(true);
+    expect(closingTurn.text).toContain("special peek at my workshop");
+  });
+  it("allows STAGING_FREE_TEST only when live testing is on and both PAYMENTS_ENABLED and LAUNCH_APPROVED are off", async () => {
+    env.APP_MODE = "live";
+    env.LIVE_TESTING = "true";
+    env.PAYMENTS_ENABLED = "false";
+    env.LAUNCH_APPROVED = "false";
+    env.STAGING_FREE_TEST = "true";
+    env.TURNSTILE_SECRET_KEY = "test";
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({ success: true, hostname: "localhost" }),
+    );
+    const ok = await call("/checkout", {
+      package: "single",
+      email: "tester@example.test",
+      consent: true,
+      warning: true,
+      turnstile: "ok",
+    });
+    expect(ok.status).toBe(200);
+    expect((await ok.json()).stagingFreeTest).toBe(true);
+    // Hard-blocked once LAUNCH_APPROVED=true
+    env.LAUNCH_APPROVED = "true";
+    const blocked = await call("/checkout", {
+      package: "single",
+      email: "tester@example.test",
+      consent: true,
+      warning: true,
+      turnstile: "ok",
+    });
+    expect(blocked.status).toBe(503);
   });
 });

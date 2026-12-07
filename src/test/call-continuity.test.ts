@@ -117,3 +117,25 @@ it("ends interactive playback at 180 seconds even during a pending voice", async
   await vi.advanceTimersByTimeAsync(180000);
   expect(onEnd).toHaveBeenCalledTimes(1);
 });
+it("waits until audio playback starts before entering speaking state and sets greeting gesture", async () => {
+  let resolveVoice!: (value: { audio: string; mode: string }) => void;
+  const speak = vi.fn(
+    () =>
+      new Promise<{ audio: string; mode: string }>((resolve) => {
+        resolveVoice = resolve;
+      }),
+  );
+  dispose = startSantaCall(
+    document.querySelector("main")!,
+    vi.fn(async () => ({ text: "A friendly little story.", mode: "storybook" })),
+    speak,
+    { onBegin: vi.fn(async () => ({ startedAt: Date.now(), duration: 180 })) },
+  );
+  const badge = document.querySelector("[data-id=badge]") as HTMLElement;
+  (document.querySelector("[data-id=call]") as HTMLButtonElement).click();
+  expect(badge.dataset["state"]).toBe("preparing");
+  resolveVoice({ audio: "mock", mode: "elevenlabs" });
+  await vi.advanceTimersByTimeAsync(1);
+  expect(badge.dataset["state"]).toBe("speaking");
+  expect(badge.dataset["gesture"]).toBe("hohoho");
+});

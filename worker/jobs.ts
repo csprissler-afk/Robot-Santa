@@ -1,7 +1,7 @@
 import { configuration, mockMode } from "./config";
-import { providers } from "./providers";
+import { adultUnreviewedVideoAllowed, providers } from "./providers";
 import { failSession, getSession, reserveCost, tickSession } from "./service";
-import { signedMedia } from "./security";
+import { signedMedia, token } from "./security";
 import { maintenanceBatch } from "./maintenance";
 import type { Env, Job, Purchase, Session } from "./types";
 import type { Gift } from "../src/lib/santa/experience";
@@ -111,14 +111,26 @@ export async function processJob(env: Env, id: string) {
         )
           .bind(id)
           .run();
+        try {
+          await env.JOBS.send({ sessionId: id }, { delaySeconds: 1 });
+        } catch {
+          /* Cron recovers completion and email delivery if enqueue fails. */
+        }
         return;
       }
       if (result.state === "ready") {
+        // Renew lease before multimodal video moderation so a slow review cannot race a second worker.
+        await env.DB.prepare(
+          "UPDATE jobs SET locked_until=? WHERE session_id=? AND state='video_pending'",
+        )
+          .bind(Date.now() + 240000, id)
+          .run();
         if (!(await api.moderate(result.bytes!, "video"))) {
           await failSession(env, id, "video_review_failed");
           return;
         }
-        const key = `${id}/video.mp4`;
+        // Write to an attempt-unique key so a lost lease race can never delete the winner's asset.
+        const key = `${id}/video-${token().slice(0, 8)}.mp4`;
         await env.MEDIA.put(key, result.bytes!, { httpMetadata: { contentType: "video/mp4" } });
         const saved = await env.DB.prepare(
           "UPDATE jobs SET state='ready',video_key=?,video_ms=?,locked_until=0 WHERE session_id=? AND state='video_pending'",
@@ -140,7 +152,11 @@ export async function processJob(env: Env, id: string) {
       await failSession(env, id, "provider_submission_failed_or_uncertain");
       return;
     }
-    if (job.attempts >= config.maxRetries) {
+    // Polling a persisted Runway task never resubmits a paid generation, so give transient
+    // poll errors a bounded budget (still capped overall by generationTimeoutSeconds).
+    const maxAttempts =
+      current?.state === "video_pending" ? Math.max(config.maxRetries, 6) : config.maxRetries;
+    if (job.attempts >= maxAttempts) {
       await failSession(env, id, "generation_failed");
       return;
     }
@@ -199,7 +215,9 @@ export async function deliverKeepsakes(env: Env, id: string) {
       const fallbackNotice =
         job.error === "video_failsafe"
           ? "The video is a generic TEST FAILSAFE VIDEO, not a personalized Runway scene."
-          : "The workshop video was generated for this visit.";
+          : adultUnreviewedVideoAllowed(env)
+            ? "Unreviewed adult staging preview: the workshop still passed automated image moderation, while video moderation was skipped for private adult testing only."
+            : "The workshop video was generated for this visit.";
       const expectation = gift.surprise
         ? "Your child saw a wrapped surprise; no particular contents were revealed or promised."
         : "Your child may expect something similar on Christmas morning. Please keep this in mind when planning your Christmas purchases.";

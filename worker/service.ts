@@ -2,6 +2,7 @@ import {
   CLOSING,
   FILLERS,
   GREETING,
+  WORKSHOP_TRANSITION,
   conversationPhase,
   identifyGift,
   surpriseGift,
@@ -12,7 +13,7 @@ import { storybook, retrieve, type Turn } from "../src/lib/santa/storybook";
 import type { Config } from "./config";
 import { configuration, mockMode } from "./config";
 import type { Env, Session, Job } from "./types";
-import { HttpError, token } from "./security";
+import { HttpError, signedMedia, token } from "./security";
 import { providers } from "./providers";
 
 export async function reserveCost(
@@ -70,7 +71,7 @@ export async function reserveSession(
   if (existing) return existing;
   const id = token();
   try {
-    await env.DB.prepare(
+    const inserted = await env.DB.prepare(
       "INSERT INTO sessions(id,purchase_id,credit_id,request_id,setup,duration,silence,fallback_at,created_at) SELECT ?,?,id,?,?,?,?,?,? FROM credits WHERE purchase_id=? AND state='available' AND (expires_at IS NULL OR expires_at>?) ORDER BY ordinal LIMIT 1",
     )
       .bind(
@@ -86,7 +87,9 @@ export async function reserveSession(
         Date.now(),
       )
       .run();
-  } catch {
+    if (!inserted.meta.changes) throw new HttpError(409, "credit_unavailable");
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
     const winner = await env.DB.prepare(
       "SELECT * FROM sessions WHERE purchase_id=? AND status IN ('reserved','conversation','workshop')",
     )
@@ -138,25 +141,36 @@ export async function commitGift(env: Env, s: Session, gift: Gift) {
     /* Durable jobs table is the outbox. */
   }
 }
+function effectiveDurationFor(s: Session, config: Config, job: { state: string } | null): number {
+  if (config.waitForVideo && job?.state !== "failed") {
+    return s.duration + 120;
+  }
+  return s.duration;
+}
 export async function tickSession(env: Env, s: Session) {
+  const config = await configuration(env);
+  let job = await env.DB.prepare("SELECT * FROM jobs WHERE session_id=?").bind(s.id).first<Job>();
+  const effectiveDuration = effectiveDurationFor(s, config, job);
   const phase = conversationPhase(
     s.started_at,
     Date.now(),
-    s.duration,
-    Math.min(150, s.duration - 15),
+    effectiveDuration,
+    effectiveDuration > s.duration
+      ? effectiveDuration - 15
+      : Math.min(config.conclusion, s.duration - 15),
   );
   if (s.status === "conversation" && phase.elapsed >= s.fallback_at && !s.gift)
     await commitGift(env, s, surpriseGift());
   if (s.status === "conversation" && phase.ended) {
     await env.DB.prepare(
-      "UPDATE sessions SET status='workshop',ended_at=started_at+duration*1000,last_reply=NULL,turn_lock=NULL WHERE id=? AND status='conversation'",
+      "UPDATE sessions SET status='workshop',ended_at=?,last_reply=NULL,turn_lock=NULL WHERE id=? AND status='conversation'",
     )
-      .bind(s.id)
+      .bind((s.started_at ?? Date.now()) + effectiveDuration * 1000, s.id)
       .run();
     if (!s.gift) await commitGift(env, await getSession(env, s.id), surpriseGift());
   }
   s = await getSession(env, s.id);
-  const job = await env.DB.prepare("SELECT * FROM jobs WHERE session_id=?").bind(s.id).first<Job>();
+  job = await env.DB.prepare("SELECT * FROM jobs WHERE session_id=?").bind(s.id).first<Job>();
   if (s.status === "workshop" && job?.state === "ready") {
     await env.DB.prepare(
       "UPDATE sessions SET status='complete',setup=?,last_reply=NULL WHERE id=? AND status='workshop'",
@@ -165,7 +179,8 @@ export async function tickSession(env: Env, s: Session) {
       .run();
     s = await getSession(env, s.id);
   }
-  return { session: s, job, phase };
+  const finalDuration = effectiveDurationFor(s, config, job);
+  return { session: s, job, phase, effectiveDuration: finalDuration };
 }
 export async function turn(
   env: Env,
@@ -175,12 +190,16 @@ export async function turn(
   continuation = false,
 ) {
   const config = await configuration(env);
-  s = (await tickSession(env, s)).session;
+  const ticked = await tickSession(env, s);
+  s = ticked.session;
+  const effectiveDuration = ticked.effectiveDuration;
   const phase = conversationPhase(
     s.started_at,
     Date.now(),
-    s.duration,
-    Math.min(config.conclusion, s.duration - 15),
+    effectiveDuration,
+    effectiveDuration > s.duration
+      ? effectiveDuration - 15
+      : Math.min(config.conclusion, s.duration - 15),
   );
   if (s.status !== "conversation" || phase.ended) throw new HttpError(409, "conversation_ended");
   const lock = token();
@@ -205,11 +224,30 @@ export async function turn(
         s.gift = (await getSession(env, s.id)).gift;
       }
     }
-    let answer = phase.ending
-      ? CLOSING
-      : continuation
-        ? FILLERS[s.turn_count % FILLERS.length]
-        : "";
+    const currentJob = config.waitForVideo
+      ? await env.DB.prepare(
+          "SELECT state, image_key, video_key, error FROM jobs WHERE session_id=?",
+        )
+          .bind(s.id)
+          .first<{
+            state: string;
+            image_key: string | null;
+            video_key: string | null;
+            error: string | null;
+          }>()
+      : null;
+    const readyForWorkshop = Boolean(
+      config.waitForVideo &&
+      currentJob?.state === "ready" &&
+      phase.elapsed >= config.minChatSeconds,
+    );
+    let answer = readyForWorkshop
+      ? WORKSHOP_TRANSITION
+      : phase.ending
+        ? CLOSING
+        : continuation
+          ? FILLERS[s.turn_count % FILLERS.length]
+          : "";
     if (
       !answer &&
       !s.gift &&
@@ -243,15 +281,40 @@ export async function turn(
         answer = storybook(text, history, retrieve(text, ""));
       }
     }
-    if (conversationPhase(s.started_at, Date.now(), s.duration).remaining < 8) answer = CLOSING;
-    if (conversationPhase(s.started_at, Date.now(), s.duration).ended)
+    if (
+      !readyForWorkshop &&
+      conversationPhase(s.started_at, Date.now(), effectiveDuration).remaining < 8
+    )
+      answer = CLOSING;
+    if (!readyForWorkshop && conversationPhase(s.started_at, Date.now(), effectiveDuration).ended)
       throw new HttpError(409, "conversation_ended");
     await env.DB.prepare(
       "UPDATE sessions SET last_reply=? WHERE id=? AND turn_lock=? AND status='conversation'",
     )
       .bind(answer, s.id, lock)
       .run();
-    return { text: answer, mode: mockMode(env) ? "storybook" : "ai" };
+    let previewImage: string | undefined;
+    let previewVideo: string | undefined;
+    if (readyForWorkshop && env.MEDIA_SIGNING_SECRET) {
+      try {
+        if (currentJob?.image_key) previewImage = await signedMedia(env, s.id, "image", 900);
+        if (currentJob?.video_key || currentJob?.error === "video_failsafe")
+          previewVideo = await signedMedia(env, s.id, "video", 900);
+      } catch {
+        /* Fallback to session poll if signing unavailable. */
+      }
+    }
+    return {
+      text: answer,
+      mode: mockMode(env) ? "storybook" : "ai",
+      ...(readyForWorkshop
+        ? {
+            transitionToWorkshop: true,
+            ...(previewImage ? { previewImage } : {}),
+            ...(previewVideo ? { previewVideo } : {}),
+          }
+        : {}),
+    };
   } finally {
     await env.DB.prepare("UPDATE sessions SET turn_lock=NULL WHERE id=? AND turn_lock=?")
       .bind(s.id, lock)
@@ -260,15 +323,22 @@ export async function turn(
 }
 export async function voice(env: Env, s: Session, text: string) {
   const config = await configuration(env);
-  const fixed = [GREETING, CLOSING, ...FILLERS].includes(text);
-  const phase = conversationPhase(s.started_at, Date.now(), s.duration);
+  const fixed = [GREETING, CLOSING, WORKSHOP_TRANSITION, ...FILLERS].includes(text);
+  const job = config.waitForVideo
+    ? await env.DB.prepare("SELECT state FROM jobs WHERE session_id=?")
+        .bind(s.id)
+        .first<{ state: string }>()
+    : null;
+  const effectiveDuration = effectiveDurationFor(s, config, job);
+  const phase = conversationPhase(s.started_at, Date.now(), effectiveDuration);
   if (s.status !== "conversation" && !(s.status === "reserved" && text === GREETING))
     throw new HttpError(409, "conversation_ended");
-  if (phase.ended || (!fixed && text !== s.last_reply))
+  if ((phase.ended && text !== WORKSHOP_TRANSITION) || (!fixed && text !== s.last_reply))
     throw new HttpError(403, "voice_not_authorized");
-  if (phase.remaining < 8 && text !== CLOSING) return { audio: "", mode: "browser" };
+  if (phase.remaining < 8 && text !== CLOSING && text !== WORKSHOP_TRANSITION)
+    return { audio: "", mode: "browser" };
   // Optional owner-generated static ElevenLabs clips: stored privately, never generated on a cache miss.
-  if (fixed) {
+  if (fixed && text !== WORKSHOP_TRANSITION) {
     const index = [GREETING, CLOSING, ...FILLERS].indexOf(text);
     const clip = await env.MEDIA.get(`fillers/${index}.mp3`);
     if (clip) {

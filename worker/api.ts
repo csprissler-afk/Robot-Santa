@@ -26,7 +26,7 @@ import {
   voice,
 } from "./service";
 import { deleteSession } from "./jobs";
-import { providers } from "./providers";
+import { adultUnreviewedVideoAllowed, providers } from "./providers";
 import { receiveEmailEvent } from "./email-webhook";
 import { serviceReadiness } from "./readiness";
 import type { Env, Job, Purchase, Session } from "./types";
@@ -46,6 +46,7 @@ const response = (data: unknown, status = 200, headers: Record<string, string> =
       "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",
       "X-Content-Type-Options": "nosniff",
+      "X-Robots-Tag": "noindex, nofollow, noarchive",
       ...headers,
     },
   });
@@ -186,6 +187,12 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
   if (!["GET", "HEAD"].includes(request.method)) sameOrigin(request, env);
   const config = await configuration(env);
+  const stagingFreeTest =
+    env.APP_MODE === "live" &&
+    env.LIVE_TESTING === "true" &&
+    env.PAYMENTS_ENABLED !== "true" &&
+    env.LAUNCH_APPROVED !== "true" &&
+    env.STAGING_FREE_TEST === "true";
   if (path === "/api/config")
     return response({
       mode: mockMode(env) ? "mock" : "live",
@@ -196,6 +203,7 @@ async function route(request: Request, env: Env): Promise<Response> {
       retentionDays: config.retentionDays,
       turnstileSiteKey: env.TURNSTILE_SITE_KEY ?? "",
       paymentsEnabled: env.PAYMENTS_ENABLED === "true",
+      stagingFreeTest,
       businessName: env.BUSINESS_NAME || "Santa Call",
       supportEmail: z.email().safeParse(env.SUPPORT_EMAIL).success ? env.SUPPORT_EMAIL : "",
     });
@@ -220,13 +228,13 @@ async function route(request: Request, env: Env): Promise<Response> {
     )
       .bind(id, data.package, amount, credits, "parent-warning-and-processing-v1", Date.now())
       .run();
-    if (mockMode(env)) {
+    if (mockMode(env) || stagingFreeTest) {
       await fulfillPayment(env, {
-        id: `mock-${id}`,
+        id: `${mockMode(env) ? "mock" : "staging-free"}-${id}`,
         type: "checkout.session.completed",
         data: {
           object: {
-            id: `mock-${id}`,
+            id: `${mockMode(env) ? "mock" : "staging-free"}-${id}`,
             payment_status: "paid",
             mode: "payment",
             metadata: { order_id: id },
@@ -236,9 +244,13 @@ async function route(request: Request, env: Env): Promise<Response> {
           },
         },
       });
-      return response({ mock: true, url: env.APP_ORIGIN }, 200, {
-        "Set-Cookie": await parentCookie(env, id),
-      });
+      return response(
+        { mock: true, ...(stagingFreeTest ? { stagingFreeTest: true } : {}), url: env.APP_ORIGIN },
+        200,
+        {
+          "Set-Cookie": await parentCookie(env, id),
+        },
+      );
     }
     requireLive(env);
     if (env.PAYMENTS_ENABLED !== "true" || !env.STRIPE_SECRET_KEY)
@@ -356,6 +368,7 @@ async function route(request: Request, env: Env): Promise<Response> {
           Location: `${env.APP_ORIGIN}/test-failsafe.mp4`,
           "Cache-Control": "private, no-store",
           "Referrer-Policy": "no-referrer",
+          "X-Robots-Tag": "noindex, nofollow, noarchive",
         },
       });
     const asset = await env.MEDIA.get((kind === "image" ? job.image_key : job.video_key) ?? "");
@@ -367,6 +380,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         "Referrer-Policy": "no-referrer",
         "Content-Security-Policy": "default-src 'none'; sandbox",
         "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow, noarchive",
       },
     });
   }
@@ -390,7 +404,14 @@ async function route(request: Request, env: Env): Promise<Response> {
       return response({ ok: true });
     }
     if (path === "/api/admin/config" && request.method === "POST") {
-      const next = configSchema.parse(await body(request));
+      const incoming = (await body(request)) as Record<string, unknown>;
+      const existing = await configuration(env);
+      const next = configSchema.parse({
+        ...incoming,
+        ...("aggregateLimitCents" in incoming
+          ? {}
+          : { aggregateLimitCents: existing.aggregateLimitCents }),
+      });
       // Credit expiry is an owner policy gate, deliberately unavailable through routine admin edits.
       if (next.creditExpiryDays !== null)
         throw new HttpError(400, "credit_expiry_requires_owner_policy");
@@ -398,10 +419,9 @@ async function route(request: Request, env: Env): Promise<Response> {
         env.DB.prepare(
           "INSERT INTO configuration(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
         ).bind(JSON.stringify(next)),
-        env.DB.prepare("UPDATE limits SET daily_cents=?,session_cents=? WHERE id=1").bind(
-          next.dailyLimitCents,
-          next.sessionLimitCents,
-        ),
+        env.DB.prepare(
+          "UPDATE limits SET daily_cents=?,aggregate_cents=?,session_cents=? WHERE id=1",
+        ).bind(next.dailyLimitCents, next.aggregateLimitCents, next.sessionLimitCents),
       ]);
       return response({ ok: true });
     }
@@ -483,19 +503,33 @@ async function route(request: Request, env: Env): Promise<Response> {
     if (!action && request.method === "GET") {
       const state = await tickSession(env, s);
       const job = state.job;
+      let creditRestored: boolean | undefined;
+      if (state.session.status === "failed") {
+        const credit = await env.DB.prepare("SELECT state FROM credits WHERE id=?")
+          .bind(state.session.credit_id)
+          .first<{ state: string }>();
+        creditRestored = credit?.state === "available";
+      }
       return response({
         id: s.id,
         status: state.session.status,
         startedAt: state.session.started_at,
-        duration: s.duration,
+        duration: state.effectiveDuration,
         silence: s.silence,
         remaining: state.phase.remaining,
         mediaState: job?.state ?? "waiting",
+        readyForWorkshop: Boolean(
+          config.waitForVideo &&
+          job?.state === "ready" &&
+          state.phase.elapsed >= config.minChatSeconds,
+        ),
         mock: mockMode(env),
         emailState: job?.email_state,
         image: job?.state === "ready" ? await signedMedia(env, s.id, "image") : null,
         video: job?.state === "ready" ? await signedMedia(env, s.id, "video") : null,
         gift: job ? JSON.parse(job.gift) : null,
+        creditRestored,
+        unreviewedAdultVideo: adultUnreviewedVideoAllowed(env),
       });
     }
     if (request.method !== "POST") throw new HttpError(405, "method_not_allowed");

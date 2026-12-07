@@ -8,7 +8,16 @@ import { GREETING, SilenceClock, conversationPhase } from "./experience";
 type Talk = (data: { text: string; history: Turn[] }) => Promise<{ text: string; mode: string }>;
 type Speak = (data: { text: string }) => Promise<{ audio: string; mode: string }>;
 
-export type CallOptions = { startedAt?: number | null; duration?: number; silence?: number; onBegin?: () => Promise<{ startedAt: number; duration: number }>; onEnd?: () => void; onTick?: () => void };
+export type CallOptions = {
+  startedAt?: number | null;
+  duration?: number;
+  silence?: number;
+  onBegin?: () => Promise<{ startedAt: number; duration: number }>;
+  onEnd?: () => void;
+  onTick?: () => Promise<{ duration?: number; readyForWorkshop?: boolean } | void> | void;
+  onClosingStart?: (previewImage?: string, previewVideo?: string) => void;
+  onTransition?: (previewImage?: string, previewVideo?: string) => void;
+};
 export function startSantaCall(root: HTMLElement, talk: Talk, speak?: Speak, options: CallOptions = {}): () => void {
 const el = (id) => root.querySelector(`[data-id="${id}"]`);
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -40,6 +49,24 @@ let childSpeaking = false;
 let processing = false;
 let micRestarting = false;
 let speechGeneration = 0;
+let transitioningToWorkshop = false;
+let lastGesture = "";
+let gestureSeq = 0;
+function pickGesture(text, isClosing = false) {
+  if (isClosing) return "closing";
+  if (/\bho[\s,!-]*ho/i.test(text) && lastGesture !== "hohoho") return "hohoho";
+  if (
+    /\b(secret|whisper|between us|shh|don['’]?t tell|elf|elves|reindeer|rudolph|mrs\.?\s*claus|workshop|north pole|sleigh)\b/i.test(
+      text,
+    ) &&
+    lastGesture !== "secret"
+  )
+    return "secret";
+  const cycle = ["speaking", "secret", "hohoho"];
+  return cycle.find((g) => g !== lastGesture && cycle.indexOf(g) === gestureSeq % cycle.length)
+    || cycle.find((g) => g !== lastGesture)
+    || "speaking";
+}
 const silence = new SilenceClock((options.silence ?? 6) * 1000);
 let lastHeartbeat = 0;
 function speechBegan() {
@@ -53,8 +80,25 @@ function speechBegan() {
 const clock = setInterval(() => {
   if (!active) return;
   const now = Date.now();
-  if (startedAt !== null && conversationPhase(startedAt, now, duration).ended) { endCall(); return; }
-  if (now - lastHeartbeat >= 5000) { lastHeartbeat = now; options.onTick?.(); }
+  if (startedAt !== null && !transitioningToWorkshop && conversationPhase(startedAt, now, duration).ended) { endCall(); return; }
+  if (now - lastHeartbeat >= 5000) {
+    lastHeartbeat = now;
+    const tickResult = options.onTick?.();
+    if (tickResult && typeof tickResult.then === "function") {
+      void tickResult.then((info) => {
+        if (!active || !info) return;
+        if (typeof info.duration === "number" && info.duration > duration) duration = info.duration;
+        if (
+          info.readyForWorkshop &&
+          !transitioningToWorkshop &&
+          state === "waiting" &&
+          !el("message").value.trim()
+        ) {
+          void send("", true);
+        }
+      }).catch(() => {});
+    }
+  }
   if (micRestarting) return;
   if (silence.update(now, { listening: state === "listening", childSpeaking, processing,
     santaSpeaking: state === "speaking", generating: state === "thinking", micAvailable: Boolean(recognized), ending: !active })) void send("", true);
@@ -120,7 +164,7 @@ function stopSpeech() {
   synth?.cancel();
 }
 
-function say(text, finished) {
+function say(text, finished, onAudioStart) {
   stopSpeech();
   el("caption").textContent = text;
   const localVoices = voices();
@@ -138,6 +182,7 @@ function say(text, finished) {
   line.pitch = pitchFor(voice);
   line.onstart = () => {
     if (utterance !== line) return;
+    onAudioStart?.();
     speechBegan();
     wordTime = speakingAt = performance.now();
   };
@@ -261,7 +306,30 @@ async function send(raw, continuation = false) {
     history.push({ role: "assistant", content: reply.text });
     if (history.length > 8) history.splice(0, history.length - 8);
     if (reply.mode === "storybook") el("model-state").textContent = "Storybook reply. Santa’s AI helper was busy, so a built-in answer was used.";
-    speakOnCall(reply.text);
+    if (reply.transitionToWorkshop) transitioningToWorkshop = true;
+    speakOnCall(
+      reply.text,
+      reply.transitionToWorkshop
+        ? () => {
+            if (options.onTransition) {
+              discardMic();
+              stopSpeech();
+              active = false;
+              setState("waiting", "Opening the workshop…", "Look closely at Santa’s workshop!");
+              options.onTransition(reply.previewImage, reply.previewVideo);
+            } else {
+              endCall();
+            }
+          }
+        : undefined,
+      reply.transitionToWorkshop
+        ? {
+            isClosing: true,
+            gesture: "closing",
+            onAudioStart: () => options.onClosingStart?.(reply.previewImage, reply.previewVideo),
+          }
+        : undefined,
+    );
   } catch {
     if (current === session) setState("waiting", "Your turn", "Couldn’t reach Santa. Check your internet connection and try again.");
   } finally {
@@ -269,7 +337,7 @@ async function send(raw, continuation = false) {
   }
 }
 
-function playAI(text, finished) {
+function playAI(text, finished, onAudioStart) {
   if (!speak) { finished(false); return; }
   const current = session;
   const generation = speechGeneration;
@@ -280,7 +348,7 @@ function playAI(text, finished) {
     audioEl = audio;
     el("caption").textContent = text;
     el("ai-credit").hidden = false;
-    audio.onplay = () => { speechBegan(); wordTime = speakingAt = performance.now(); };
+    audio.onplay = () => { onAudioStart?.(); speechBegan(); wordTime = speakingAt = performance.now(); };
     audio.ontimeupdate = () => { if (audioEl === audio) wordTime = performance.now(); };
     audio.onended = () => { if (audioEl !== audio) return; audioEl = null; speakingAt = null; finished(true); };
     audio.onerror = () => { if (audioEl !== audio) return; audioEl = null; speakingAt = null; finished(false); };
@@ -288,24 +356,52 @@ function playAI(text, finished) {
   }).catch(() => { if (current === session) finished(false); });
 }
 
-function speakOnCall(text) {
+function speakOnCall(text, afterSpeak, speechOpts = {}) {
   discardMic();
   stopSpeech();
   const current = session;
-  setState("speaking", "Santa is speaking", "Your microphone is off while Santa talks.");
+  const gesture = speechOpts.gesture || pickGesture(text, Boolean(speechOpts.isClosing));
+  lastGesture = gesture;
+  // Keep Santa on his workshop activity until speech audio actually starts playing.
+  if (startedAt === null) {
+    setState("preparing", "Connecting to Santa…", "Santa is finishing wrapping a gift…");
+  } else {
+    setState("thinking", "Santa is thinking", "Give Santa a moment…");
+  }
+  let audioStarted = false;
+  const beginSpeaking = () => {
+    if (current !== session || audioStarted) return;
+    audioStarted = true;
+    const badge = el("badge");
+    badge.dataset.gesture = gesture;
+    badge.dataset.gestureSeq = String(++gestureSeq);
+    setState(
+      "speaking",
+      "Santa is speaking",
+      speechOpts.isClosing
+        ? "Look closely at Santa’s workshop!"
+        : "Your microphone is off while Santa talks.",
+    );
+    speechOpts.onAudioStart?.();
+  };
   playAI(text, (played) => {
     if (current !== session) return;
-    if (played) { void listen(); return; }
+    if (played) { if (afterSpeak) afterSpeak(); else void listen(); return; }
     say(text, (spoken) => {
       if (current !== session) return;
+      if (afterSpeak) {
+        if (!audioStarted) beginSpeaking();
+        afterSpeak();
+        return;
+      }
       if (!spoken) {
         speechBegan();
         setState("waiting", "Your turn", "Santa’s reply is above. Check your local voice in For grown-ups, or continue with the mic or keyboard.");
         return;
       }
       void listen();
-    });
-  });
+    }, beginSpeaking);
+  }, beginSpeaking);
 }
 
 function endCall() {
@@ -314,6 +410,8 @@ function endCall() {
   discardMic();
   stopSpeech();
   active = false;
+  transitioningToWorkshop = false;
+  lastGesture = "";
   greetingPlayed = false;
   history.length = 0;
   el("heard").hidden = true;

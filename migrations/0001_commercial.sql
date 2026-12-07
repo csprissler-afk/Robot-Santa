@@ -4,8 +4,15 @@ CREATE TABLE orders (id TEXT PRIMARY KEY, package TEXT NOT NULL CHECK(package IN
 CREATE TABLE purchases (id TEXT PRIMARY KEY REFERENCES orders(id), checkout_id TEXT NOT NULL UNIQUE, email TEXT NOT NULL, package TEXT NOT NULL, amount INTEGER NOT NULL, credits INTEGER NOT NULL, refunded INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE payment_events (id TEXT PRIMARY KEY, received_at INTEGER NOT NULL);
 CREATE TABLE credits (id TEXT PRIMARY KEY, purchase_id TEXT NOT NULL REFERENCES purchases(id), ordinal INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'available' CHECK(state IN ('available','reserved','consumed','revoked')), expires_at INTEGER, UNIQUE(purchase_id,ordinal));
+CREATE TABLE credit_ordinals (n INTEGER PRIMARY KEY);
+INSERT INTO credit_ordinals(n) VALUES (1);
+INSERT INTO credit_ordinals(n) VALUES (2);
+INSERT INTO credit_ordinals(n) VALUES (3);
+INSERT INTO credit_ordinals(n) VALUES (4);
+INSERT INTO credit_ordinals(n) VALUES (5);
+INSERT INTO credit_ordinals(n) VALUES (6);
 CREATE TRIGGER issue_credits AFTER INSERT ON purchases BEGIN
-  INSERT INTO credits(id,purchase_id,ordinal) SELECT NEW.id || '-' || n,NEW.id,n FROM (SELECT 1 n UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6) WHERE n <= NEW.credits;
+  INSERT INTO credits(id,purchase_id,ordinal) SELECT NEW.id || '-' || n,NEW.id,n FROM credit_ordinals WHERE n <= NEW.credits;
 END;
 CREATE TABLE access_tokens (hash TEXT PRIMARY KEY, purchase_id TEXT NOT NULL REFERENCES purchases(id), purpose TEXT NOT NULL CHECK(purpose IN ('parent','recovery')), expires_at INTEGER NOT NULL, used_at INTEGER);
 CREATE TABLE sessions (id TEXT PRIMARY KEY, purchase_id TEXT NOT NULL REFERENCES purchases(id), credit_id TEXT NOT NULL REFERENCES credits(id), request_id TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'reserved' CHECK(status IN ('reserved','conversation','workshop','complete','failed')), setup TEXT NOT NULL, started_at INTEGER, duration INTEGER NOT NULL, silence INTEGER NOT NULL, fallback_at INTEGER NOT NULL, created_at INTEGER NOT NULL, ended_at INTEGER, turn_count INTEGER NOT NULL DEFAULT 0, turn_lock TEXT, turn_locked_at INTEGER, last_reply TEXT, gift TEXT, UNIQUE(purchase_id,request_id));

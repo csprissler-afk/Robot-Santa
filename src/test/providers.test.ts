@@ -87,3 +87,149 @@ describe("live provider contracts with intercepted HTTP", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 });
+
+const samplePng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+const sampleMp4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
+
+describe("media moderation fail-closed contracts", () => {
+  it("fails closed when moderation is unconfigured", async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    expect(await providers(env, configSchema.parse({})).moderate(samplePng, "image")).toBe(false);
+    expect(await providers(env, configSchema.parse({})).moderate(sampleMp4, "video")).toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("validates custom moderation policy, video coverage, HTTP errors, bad MIME and inline size cap", async () => {
+    const customEnv = {
+      ...env,
+      MODERATION_URL: "https://moderation.example/review",
+      MODERATION_API_KEY: "mod-key",
+      MODERATION_MAX_INLINE_BYTES: "20",
+    } as Env;
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ safe: true, policy: "young-child-safe-v1" }))
+      .mockResolvedValueOnce(Response.json({ safe: true, policy: "wrong-policy" }))
+      .mockResolvedValueOnce(new Response("boom", { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ safe: true, policy: "young-child-safe-v1" }))
+      .mockResolvedValueOnce(
+        Response.json({
+          safe: true,
+          policy: "young-child-safe-v1",
+          coverage: {
+            checkedVisual: true,
+            checkedDurationSeconds: 5,
+            checkedAudio: false,
+            noAudioTrack: true,
+          },
+        }),
+      );
+    vi.stubGlobal("fetch", fetcher);
+    const api = providers(customEnv, configSchema.parse({}));
+    expect(await api.moderate(samplePng, "image")).toBe(true);
+    expect(await api.moderate(samplePng, "image")).toBe(false);
+    expect(await api.moderate(samplePng, "image")).toBe(false);
+    // Rejects video when coverage metadata is absent
+    expect(await api.moderate(sampleMp4, "video")).toBe(false);
+    // Accepts video when safe, policy matches, and full duration + audio/no-audio coverage are reported
+    expect(await api.moderate(sampleMp4, "video")).toBe(true);
+    // Rejects invalid magic bytes without calling endpoint
+    expect(await api.moderate(new Uint8Array([1, 2, 3, 4]), "image")).toBe(false);
+    // Rejects oversized inline bytes without calling endpoint
+    expect(await api.moderate(new Uint8Array([...samplePng, ...new Uint8Array(30)]), "image")).toBe(
+      false,
+    );
+    expect(fetcher).toHaveBeenCalledTimes(5);
+  });
+
+  it("reviews still images and multi-frame MP4 videos via Sightengine and fails closed on unsafe frames or missing models", async () => {
+    const seEnv = {
+      ...env,
+      MODERATION_PROVIDER: "sightengine",
+      SIGHTENGINE_API_USER: "se-user",
+      SIGHTENGINE_API_SECRET: "se-secret",
+    } as Env;
+    const safeFrame = {
+      nudity: {
+        sexual_activity: 0.001,
+        sexual_display: 0.001,
+        erotica: 0.001,
+        very_suggestive: 0.01,
+        suggestive: 0.02,
+      },
+      gore: { prob: 0.001 },
+      offensive: { prob: 0.001, nazi: 0.001 },
+      violence: { prob: 0.01 },
+      "self-harm": { prob: 0.001 },
+    };
+    const unsafeFrame = { ...safeFrame, gore: { prob: 0.45 } };
+    const missingModelFrame = { nudity: safeFrame.nudity, gore: safeFrame.gore };
+    const fetcher = vi
+      .fn()
+      // 1. Safe still image
+      .mockResolvedValueOnce(Response.json({ status: "success", ...safeFrame }))
+      // 2. Unsafe still image (gore)
+      .mockResolvedValueOnce(Response.json({ status: "success", ...unsafeFrame }))
+      // 3. Missing model block -> fail closed
+      .mockResolvedValueOnce(Response.json({ status: "success", ...missingModelFrame }))
+      // 4. Safe 5-frame video
+      .mockResolvedValueOnce(
+        Response.json({
+          status: "success",
+          data: { frames: [safeFrame, safeFrame, safeFrame, safeFrame, safeFrame] },
+        }),
+      )
+      // 5. Video with 1 unsafe frame in the middle -> fail closed
+      .mockResolvedValueOnce(
+        Response.json({
+          status: "success",
+          data: { frames: [safeFrame, safeFrame, unsafeFrame, safeFrame, safeFrame] },
+        }),
+      )
+      // 6. Video with too few frames -> fail closed
+      .mockResolvedValueOnce(Response.json({ status: "success", data: { frames: [safeFrame] } }))
+      // 7. HTTP 500 -> fail closed
+      .mockResolvedValueOnce(new Response("error", { status: 500 }));
+    vi.stubGlobal("fetch", fetcher);
+    const api = providers(seEnv, configSchema.parse({}));
+    expect(await api.moderate(samplePng, "image")).toBe(true);
+    expect(await api.moderate(samplePng, "image")).toBe(false);
+    expect(await api.moderate(samplePng, "image")).toBe(false);
+    expect(await api.moderate(sampleMp4, "video")).toBe(true);
+    expect(await api.moderate(sampleMp4, "video")).toBe(false);
+    expect(await api.moderate(sampleMp4, "video")).toBe(false);
+    expect(await api.moderate(sampleMp4, "video")).toBe(false);
+    expect(fetcher.mock.calls[0]?.[0]).toBe("https://api.sightengine.com/1.0/check.json");
+    expect(fetcher.mock.calls[3]?.[0]).toBe(
+      "https://api.sightengine.com/1.0/video/check-sync.json",
+    );
+    expect((fetcher.mock.calls[3]?.[1] as RequestInit).body).toBeInstanceOf(FormData);
+  });
+
+  it("allows ADULT_TESTING_UNREVIEWED_VIDEO only for valid MP4 when payments and launch are off, and never skips image moderation", async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const adultEnv = {
+      ...env,
+      APP_MODE: "live",
+      LIVE_TESTING: "true",
+      PAYMENTS_ENABLED: "false",
+      LAUNCH_APPROVED: "false",
+      ADULT_TESTING_UNREVIEWED_VIDEO: "true",
+    } as Env;
+    const cfg = configSchema.parse({});
+    expect(await providers(adultEnv, cfg).moderate(sampleMp4, "video")).toBe(true);
+    expect(await providers(adultEnv, cfg).moderate(new Uint8Array([1, 2, 3, 4]), "video")).toBe(
+      false,
+    );
+    expect(await providers(adultEnv, cfg).moderate(samplePng, "image")).toBe(false);
+    expect(
+      await providers({ ...adultEnv, PAYMENTS_ENABLED: "true" }, cfg).moderate(sampleMp4, "video"),
+    ).toBe(false);
+    expect(
+      await providers({ ...adultEnv, LAUNCH_APPROVED: "true" }, cfg).moderate(sampleMp4, "video"),
+    ).toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});
