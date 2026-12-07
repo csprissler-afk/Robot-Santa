@@ -39,6 +39,10 @@ fi
 mkdir -p "$MODELS_DIR"
 # shellcheck disable=SC1091
 . "$OAC_DIR/.venv/bin/activate"
+# Base Runpod PyTorch images set HF_HUB_ENABLE_HF_TRANSFER=1 globally even when hf_transfer isn't in the venv.
+if ! python -c "import hf_transfer" >/dev/null 2>&1; then
+  export HF_HUB_ENABLE_HF_TRANSFER=0
+fi
 download() {
   local repo="$1" target="$2"
   if [ ! -f "$target/.santa-complete" ]; then
