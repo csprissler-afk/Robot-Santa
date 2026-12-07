@@ -44,12 +44,14 @@ if [ ! -f "$OAC_DIR/.santa-oac-installed" ]; then
     src/handlers/avatar/flashhead/SoulX-FlashHead \
     src/handlers/vad/silerovad/silero_vad
 
-  python3.11 -m ensurepip --upgrade || true
-  python3.11 -m pip install --no-cache-dir "uv==${UV_VERSION}"
   export VIRTUAL_ENV="$OAC_DIR/.venv"
   export PATH="$OAC_DIR/.venv/bin:$PATH"
   export UV_PROJECT_ENVIRONMENT="$OAC_DIR/.venv"
-  uv venv --python "$(command -v python3.11)" --seed "$OAC_DIR/.venv"
+  export UV_CACHE_DIR="$WORKSPACE/.cache/uv"
+  export HF_HOME="$WORKSPACE/.cache/huggingface"
+  mkdir -p "$UV_CACHE_DIR" "$HF_HOME"
+  python3.11 -m venv "$OAC_DIR/.venv"
+  "$OAC_DIR/.venv/bin/pip" install --no-cache-dir --upgrade pip "uv==${UV_VERSION}"
   (
     cd "$OAC_DIR"
     uv run --python "$OAC_DIR/.venv/bin/python" install.py \
@@ -60,6 +62,7 @@ if [ ! -f "$OAC_DIR/.santa-oac-installed" ]; then
     uv pip install --python "$OAC_DIR/.venv/bin/python" "onnxruntime-gpu==1.20.2"
     "$OAC_DIR/.venv/bin/python" -c "import fastrtc, aiortc, loguru, numpy, pydantic"
   )
+  rm -rf "$UV_CACHE_DIR"
   touch "$OAC_DIR/.santa-oac-installed"
 fi
 
