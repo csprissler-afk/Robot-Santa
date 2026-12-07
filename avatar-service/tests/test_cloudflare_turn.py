@@ -84,6 +84,9 @@ class MinterTests(unittest.TestCase):
         self.assertEqual(request.full_url,
                          "https://rtc.live.cloudflare.com/v1/turn/keys/key%2Fid/credentials/generate-ice-servers")
         self.assertEqual(request.get_header("Authorization"), f"Bearer {TOKEN}")
+        # Default Python-urllib UA is blocked by Cloudflare (403, error 1010).
+        self.assertNotIn("urllib", request.get_header("User-agent") or "")
+        self.assertTrue(request.get_header("User-agent"))
         self.assertEqual(json.loads(request.data), {"ttl": server.TURN_TTL_SECONDS})
         self.assertLessEqual(server.TURN_TTL_SECONDS, 48 * 3600)
         self.assertGreater(server.TURN_TTL_SECONDS, 300 + server.TURN_REUSE_SECONDS)

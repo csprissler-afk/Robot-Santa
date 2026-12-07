@@ -135,7 +135,9 @@ class CloudflareTurnMinter:
             f"{CLOUDFLARE_TURN_API}/{key}/credentials/generate-ice-servers",
             data=json.dumps({"ttl": self.ttl}).encode("utf-8"),
             method="POST",
-            headers={"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"},
+            # Cloudflare's edge rejects urllib's default User-Agent with 403 / error 1010.
+            headers={"Authorization": f"Bearer {self._token}", "Content-Type": "application/json",
+                     "User-Agent": "santa-avatar-service/1.0"},
         )
 
     def ice_servers(self) -> List[Dict[str, Any]]:

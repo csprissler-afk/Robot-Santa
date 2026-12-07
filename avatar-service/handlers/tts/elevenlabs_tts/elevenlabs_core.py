@@ -106,7 +106,7 @@ class ElevenLabsStreamer:
             data=json.dumps({"text": text, "model_id": self.model_id}).encode("utf-8"),
             method="POST",
             headers={"xi-api-key": self._api_key, "Content-Type": "application/json",
-                     "Accept": "audio/pcm"},
+                     "Accept": "audio/pcm", "User-Agent": "santa-avatar-service/1.0"},
         )
 
     def stream(self, text: str, cancel: threading.Event,
