@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  blankCanvasVideo,
   CaptionAccumulator,
   connectAvatar,
   CONTINUE_MARKER,
@@ -9,11 +10,13 @@ import {
   humanTextEnvelope,
   interruptEnvelope,
   parseDataChannelMessage,
+  PLACEHOLDER_VIDEO_FPS,
   PLAYBACK_GRACE_MS,
   readMeta,
   CONCLUDE_WAIT_MS,
   GREETING_RETRY_MS,
   SILENT_REPLY_MS,
+  silentWebAudio,
   type AvatarEvents,
 } from "../lib/santa/openavatar-client";
 import { CLOSING, GREETING } from "../lib/santa/experience";
@@ -337,8 +340,16 @@ class FakePeer extends EventTarget {
     super();
     FakePeer.last = this;
   }
-  addTrack(track: unknown) {
+  streams: unknown[] = [];
+  addTrack(track: unknown, stream?: unknown) {
     this.tracks.push(track);
+    this.streams.push(stream);
+  }
+  emitTrack(track: unknown, streams: unknown[]) {
+    const event = new Event("track") as Event & { track: unknown; streams: unknown[] };
+    event.track = track;
+    event.streams = streams;
+    this.dispatchEvent(event);
   }
   addTransceiver(kind: string, init: { direction: string }) {
     this.transceivers.push({ kind, direction: init.direction });
@@ -360,6 +371,24 @@ class FakePeer extends EventTarget {
   }
 }
 
+function fakePlaceholder(kind: string) {
+  const track = { kind, stop: vi.fn() };
+  return { track: track as unknown as MediaStreamTrack, stream: { kind } as unknown as MediaStream, stop: vi.fn() };
+}
+
+class FakeStream {
+  tracks: unknown[];
+  constructor(tracks: unknown[] = []) {
+    this.tracks = [...tracks];
+  }
+  getTracks() {
+    return this.tracks;
+  }
+  addTrack(t: unknown) {
+    this.tracks.push(t);
+  }
+}
+
 describe("WebRTC connection", () => {
   const config = {
     mode: "webrtc",
@@ -374,6 +403,8 @@ describe("WebRTC connection", () => {
     const track = { enabled: true, stop: vi.fn() };
     const mic = { getAudioTracks: () => [track], getTracks: () => [track] };
     const events = { onState: vi.fn(), onMic: vi.fn(), onAvatarText: vi.fn() };
+    const video = fakePlaceholder("video");
+    const silentAudio = vi.fn(() => fakePlaceholder("audio"));
     const conn = await connectAvatar({
       sessionId: SID,
       api,
@@ -382,6 +413,8 @@ describe("WebRTC connection", () => {
       deps: {
         RTCPeerConnection: FakePeer as unknown as typeof RTCPeerConnection,
         getUserMedia: async () => mic as unknown as MediaStream,
+        placeholderVideo: () => video,
+        silentAudio,
       },
     });
     const pc = FakePeer.last;
@@ -390,8 +423,11 @@ describe("WebRTC connection", () => {
       type: "offer",
     });
     expect(pc.remote).toEqual({ type: "answer", sdp: "v=0 answer" });
-    expect(pc.tracks).toHaveLength(1);
-    expect(pc.transceivers).toEqual([{ kind: "video", direction: "recvonly" }]);
+    // Mic plus a blank placeholder video track (fastrtc only answers tracks it receives).
+    expect(pc.tracks).toEqual([track, video.track]);
+    expect(pc.streams[1]).toBe(video.stream);
+    expect(pc.transceivers).toEqual([]);
+    expect(silentAudio).not.toHaveBeenCalled(); // real mic: no silent track
     pc.channel.open();
     vi.advanceTimersByTime(GREETING_DELAY_MS - 1);
     expect(pc.channel.sent).toEqual([]);
@@ -414,7 +450,10 @@ describe("WebRTC connection", () => {
     expect(JSON.parse(pc.channel.sent.at(-1)!).payload.text).toBe("I want a sled");
     conn.disconnect();
     expect(track.stop).toHaveBeenCalled();
+    expect(video.stop).toHaveBeenCalledTimes(1);
     expect(pc.closed).toBe(true);
+    conn.disconnect();
+    expect(video.stop).toHaveBeenCalledTimes(1);
   });
   it("retries the greeting once if Santa stays silent, and not if he answers", async () => {
     const api = vi.fn(async (path: string) =>
@@ -498,6 +537,8 @@ describe("WebRTC connection", () => {
       path.endsWith("/config") ? config : { sdp: "v=0 answer", type: "answer" },
     );
     const events = { onMic: vi.fn() };
+    const audio = fakePlaceholder("audio");
+    const video = fakePlaceholder("video");
     const conn = await connectAvatar({
       sessionId: SID,
       api,
@@ -508,14 +549,125 @@ describe("WebRTC connection", () => {
         getUserMedia: async () => {
           throw new Error("NotAllowedError");
         },
+        silentAudio: () => audio,
+        placeholderVideo: () => video,
       },
     });
     expect(conn.micAvailable).toBe(false);
     expect(events.onMic).toHaveBeenCalledWith("unavailable");
+    // A silent track still makes the pod send Santa's voice; no recvonly transceivers.
+    expect(FakePeer.last.tracks).toEqual([audio.track, video.track]);
+    expect(FakePeer.last.transceivers).toEqual([]);
+    conn.disconnect();
+    expect(audio.stop).toHaveBeenCalledTimes(1);
+    expect(video.stop).toHaveBeenCalledTimes(1);
+  });
+  it("falls back to recvonly transceivers when placeholders are unsupported", async () => {
+    const api = vi.fn(async (path: string) =>
+      path.endsWith("/config") ? config : { sdp: "v=0 answer", type: "answer" },
+    );
+    await connectAvatar({
+      sessionId: SID,
+      api,
+      events: {},
+      silenceSeconds: 6,
+      deps: {
+        RTCPeerConnection: FakePeer as unknown as typeof RTCPeerConnection,
+        getUserMedia: async () => {
+          throw new Error("none");
+        },
+        silentAudio: () => {
+          throw new Error("no AudioContext");
+        },
+        placeholderVideo: () => null,
+      },
+    });
+    expect(FakePeer.last.tracks).toEqual([]);
     expect(FakePeer.last.transceivers).toEqual([
       { kind: "audio", direction: "recvonly" },
       { kind: "video", direction: "recvonly" },
     ]);
+  });
+  it("default placeholders degrade to null in jsdom (no captureStream / AudioContext)", () => {
+    expect(blankCanvasVideo()).toBeNull();
+    expect(silentWebAudio()).toBeNull();
+  });
+  it("silent Web Audio track closes its AudioContext on stop", () => {
+    const track = { stop: vi.fn() };
+    const close = vi.fn(async () => {});
+    class FakeCtx {
+      resume = vi.fn(async () => {});
+      close = close;
+      createMediaStreamDestination() {
+        return { stream: { getAudioTracks: () => [track], getTracks: () => [track] } };
+      }
+    }
+    vi.stubGlobal("AudioContext", FakeCtx);
+    try {
+      const placeholder = silentWebAudio();
+      expect(placeholder?.track).toBe(track);
+      placeholder!.stop();
+      expect(track.stop).toHaveBeenCalled();
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("blank canvas video paints, captures at 1 fps and stops its repaint timer", () => {
+    const track = { stop: vi.fn() };
+    const stream = { getVideoTracks: () => [track], getTracks: () => [track] };
+    const capture = vi.fn(() => stream);
+    const ctx = { fillStyle: "", fillRect: vi.fn() };
+    const proto = HTMLCanvasElement.prototype as unknown as Record<string, unknown>;
+    const original = { getContext: proto["getContext"], captureStream: proto["captureStream"] };
+    proto["getContext"] = () => ctx;
+    proto["captureStream"] = capture;
+    try {
+      const placeholder = blankCanvasVideo();
+      expect(placeholder?.track).toBe(track);
+      expect(capture).toHaveBeenCalledWith(PLACEHOLDER_VIDEO_FPS);
+      const painted = ctx.fillRect.mock.calls.length;
+      vi.advanceTimersByTime(1000);
+      expect(ctx.fillRect.mock.calls.length).toBe(painted + 1);
+      placeholder!.stop();
+      expect(track.stop).toHaveBeenCalled();
+      vi.advanceTimersByTime(5000);
+      expect(ctx.fillRect.mock.calls.length).toBe(painted + 1);
+    } finally {
+      proto["getContext"] = original.getContext;
+      if (original.captureStream === undefined) delete proto["captureStream"];
+      else proto["captureStream"] = original.captureStream;
+    }
+  });
+  it("keeps Santa's audio and video in one remote stream however tracks arrive", async () => {
+    const api = vi.fn(async (path: string) =>
+      path.endsWith("/config") ? config : { sdp: "v=0 answer", type: "answer" },
+    );
+    const onRemoteStream = vi.fn();
+    await connectAvatar({
+      sessionId: SID,
+      api,
+      events: { onRemoteStream },
+      silenceSeconds: 6,
+      deps: {
+        RTCPeerConnection: FakePeer as unknown as typeof RTCPeerConnection,
+        getUserMedia: async () => {
+          throw new Error("none");
+        },
+        silentAudio: () => fakePlaceholder("audio"),
+        placeholderVideo: () => fakePlaceholder("video"),
+        MediaStream: FakeStream as unknown as typeof MediaStream,
+      },
+    });
+    const pc = FakePeer.last;
+    const audio = { kind: "audio" };
+    const video = { kind: "video" };
+    pc.emitTrack(audio, []); // no stream on the event
+    pc.emitTrack(video, [new FakeStream([video])]); // a different stream
+    pc.emitTrack(video, []); // duplicate is ignored
+    const first = onRemoteStream.mock.calls[0]![0] as FakeStream;
+    for (const [stream] of onRemoteStream.mock.calls) expect(stream).toBe(first);
+    expect(first.getTracks()).toEqual([audio, video]);
   });
   it("closes the peer connection when the Worker rejects the offer", async () => {
     const api = vi.fn(async (path: string) => {

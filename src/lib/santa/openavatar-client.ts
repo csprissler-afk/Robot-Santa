@@ -368,6 +368,9 @@ export type AvatarConnection = {
   disconnect: () => void;
 };
 
+/** A locally generated track sent only so the pod answers with its own track of that kind. */
+export type PlaceholderTrack = { track: MediaStreamTrack; stream: MediaStream; stop: () => void };
+
 export type ConnectOptions = {
   sessionId: string;
   api: Api;
@@ -377,8 +380,83 @@ export type ConnectOptions = {
     RTCPeerConnection?: typeof RTCPeerConnection;
     getUserMedia?: (constraints: MediaStreamConstraints) => Promise<MediaStream>;
     timers?: Timers;
+    /** Defaults to a blank 16x16 canvas at 1 fps (never the camera). null = unsupported. */
+    placeholderVideo?: () => PlaceholderTrack | null;
+    /** Defaults to a silent Web Audio track, used only when the microphone is unavailable. */
+    silentAudio?: () => PlaceholderTrack | null;
+    MediaStream?: typeof MediaStream;
   };
 };
+
+export const PLACEHOLDER_VIDEO_SIZE = 16;
+export const PLACEHOLDER_VIDEO_FPS = 1;
+
+/**
+ * fastrtc (send-receive, audio-video) only adds a server output track in reply to each
+ * client track, so a recvonly video transceiver gets NO Santa video. Send a tiny blank
+ * canvas instead of the camera: no image of the child ever leaves the device.
+ */
+export function blankCanvasVideo(): PlaceholderTrack | null {
+  try {
+    if (typeof document === "undefined") return null;
+    const canvas = document.createElement("canvas");
+    canvas.width = PLACEHOLDER_VIDEO_SIZE;
+    canvas.height = PLACEHOLDER_VIDEO_SIZE;
+    const capture = (canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream })
+      .captureStream;
+    if (typeof capture !== "function") return null; // e.g. jsdom, very old browsers
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    const paint = () => {
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, PLACEHOLDER_VIDEO_SIZE, PLACEHOLDER_VIDEO_SIZE);
+    };
+    paint();
+    const stream = capture.call(canvas, PLACEHOLDER_VIDEO_FPS);
+    const track = stream.getVideoTracks()[0];
+    if (!track) return null;
+    // Some browsers only emit canvas frames after a repaint; keep a trickle flowing.
+    const repaint = globalThis.setInterval(paint, 1000 / PLACEHOLDER_VIDEO_FPS);
+    return {
+      track,
+      stream,
+      stop: () => {
+        globalThis.clearInterval(repaint);
+        for (const t of stream.getTracks()) t.stop();
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Silent outgoing audio so the pod still sends Santa's voice when the mic is denied. */
+export function silentWebAudio(): PlaceholderTrack | null {
+  try {
+    const Ctx =
+      globalThis.AudioContext ??
+      (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return null;
+    const ctx = new Ctx();
+    void ctx.resume?.().catch(() => {});
+    const destination = ctx.createMediaStreamDestination();
+    const track = destination.stream.getAudioTracks()[0];
+    if (!track) {
+      void ctx.close().catch(() => {});
+      return null;
+    }
+    return {
+      track,
+      stream: destination.stream,
+      stop: () => {
+        for (const t of destination.stream.getTracks()) t.stop();
+        void ctx.close().catch(() => {});
+      },
+    };
+  } catch {
+    return null;
+  }
+}
 
 function waitForIce(pc: RTCPeerConnection, timers: Timers, ms = ICE_GATHER_TIMEOUT_MS) {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
@@ -406,6 +484,23 @@ export async function connectAvatar(options: ConnectOptions): Promise<AvatarConn
   const PeerConnection = options.deps?.RTCPeerConnection ?? globalThis.RTCPeerConnection;
   if (!PeerConnection) throw new Error("webrtc_unsupported");
   const pc = new PeerConnection(config.rtcConfiguration ?? { iceServers: [] });
+  // The pod (fastrtc send-receive) answers each client track with one of its own; a
+  // recvonly transceiver gets nothing back. Placeholders are local silence / a blank canvas.
+  const placeholders: PlaceholderTrack[] = [];
+  const addPlaceholder = (kind: "audio" | "video", make: () => PlaceholderTrack | null) => {
+    let placeholder: PlaceholderTrack | null = null;
+    try {
+      placeholder = make();
+    } catch {
+      placeholder = null;
+    }
+    if (placeholder) {
+      placeholders.push(placeholder);
+      pc.addTrack(placeholder.track, placeholder.stream);
+    } else {
+      pc.addTransceiver(kind, { direction: "recvonly" }); // best effort on old browsers
+    }
+  };
   let mic: MediaStream | null = null;
   try {
     const getUserMedia =
@@ -415,11 +510,11 @@ export async function connectAvatar(options: ConnectOptions): Promise<AvatarConn
     for (const track of mic.getAudioTracks()) pc.addTrack(track, mic);
     events.onMic?.("on");
   } catch {
-    // Listen-and-type fallback: still receive Santa's audio and video.
-    pc.addTransceiver("audio", { direction: "recvonly" });
+    // Listen-and-type fallback: a silent track still makes the pod send Santa's voice.
+    addPlaceholder("audio", options.deps?.silentAudio ?? silentWebAudio);
     events.onMic?.("unavailable");
   }
-  pc.addTransceiver("video", { direction: "recvonly" });
+  addPlaceholder("video", options.deps?.placeholderVideo ?? blankCanvasVideo);
   const channel = pc.createDataChannel("chat");
   const send = (text: string) => {
     if (channel.readyState === "open") channel.send(humanTextEnvelope(text));
@@ -429,8 +524,18 @@ export async function connectAvatar(options: ConnectOptions): Promise<AvatarConn
   let greetingTimer: unknown = null;
   let greetingRetry: unknown = null;
 
+  // Accumulate Santa's tracks into ONE stream, so a track arriving without (or with a
+  // different) stream never replaces the video element's source with audio only.
+  const MediaStreamCtor = options.deps?.MediaStream ?? globalThis.MediaStream;
+  let remote: MediaStream | null = null;
   pc.addEventListener("track", (event: RTCTrackEvent) => {
-    events.onRemoteStream?.(event.streams[0] ?? new MediaStream([event.track]));
+    const incoming = event.streams?.[0];
+    if (!remote) remote = incoming ?? new MediaStreamCtor();
+    for (const track of incoming ? incoming.getTracks() : [event.track]) {
+      if (track && !remote.getTracks().includes(track)) remote.addTrack(track);
+    }
+    if (event.track && !remote.getTracks().includes(event.track)) remote.addTrack(event.track);
+    events.onRemoteStream?.(remote);
   });
   pc.addEventListener("connectionstatechange", () => {
     if (closed) return;
@@ -476,6 +581,13 @@ export async function connectAvatar(options: ConnectOptions): Promise<AvatarConn
     if (greetingTimer !== null) timers.clearTimeout(greetingTimer);
     if (greetingRetry !== null) timers.clearTimeout(greetingRetry);
     for (const track of mic?.getTracks() ?? []) track.stop();
+    for (const placeholder of placeholders.splice(0)) {
+      try {
+        placeholder.stop();
+      } catch {
+        /* already stopped */
+      }
+    }
     try {
       channel.close();
     } catch {
