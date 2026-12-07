@@ -77,7 +77,8 @@ SenseVoice and Silero dependencies with the upstream installer, then overlays
 | `SANTA_API_BASE_URL` | The API Worker origin, `https://…` (no trailing slash). |
 | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` | Santa's voice. |
 | `ELEVENLABS_MODEL` | Optional. Defaults to `eleven_flash_v2_5` for low latency; set `eleven_v3` to match recorded clips if latency is acceptable. |
-| `TURN_SERVER_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | TURN relay (comma-separated URLs). Strongly recommended: most RunPod pods cannot accept inbound UDP, and many home/mobile networks need a relay. Cloudflare Realtime TURN or Twilio both work. |
+| `TURN_KEY_ID`, `TURN_KEY_API_TOKEN` | **Recommended.** Cloudflare Realtime TURN key (dashboard → Realtime → TURN Server). The key stays on the pod; `server.py` mints a fresh 30-minute credential (reused for 5 min) into every `/openavatarchat/initconfig` response and drops browser-blocked port-53 URLs. If minting fails, calls fall back to STUN only. Most RunPod pods cannot accept inbound UDP, so a relay is strongly recommended. |
+| `TURN_SERVER_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` | Alternative static relay (comma-separated URLs), e.g. Twilio or coturn. Not allowed together with `TURN_KEY_ID`; Cloudflare credentials expire, so do not paste minted ones here. |
 | `AVATAR_CERT_FILE`, `AVATAR_KEY_FILE` | Optional direct TLS. Leave unset behind the RunPod proxy. |
 
 The start script refuses to boot if any required variable is missing, the secret is short, or

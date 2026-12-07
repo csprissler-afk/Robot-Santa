@@ -17,8 +17,13 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import sys
-from typing import Any, Dict, Iterable, Optional
+import threading
+import time
+import urllib.parse
+import urllib.request
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 HEALTH_PATH = "/healthz"
 HEALTH_BODY = {"ok": True, "model": "soulx-flashhead-lite", "fps": 25}
@@ -52,6 +57,147 @@ def turn_config_from_env(environ: Optional[Dict[str, str]] = None) -> Optional[D
         raise SystemExit("TURN_SERVER_URLS is set but TURN_USERNAME / TURN_CREDENTIAL are missing.")
     # Matches upstream TurnServerProvider (urls/username/credential).
     return {"turn_provider": "turn_server", "urls": urls, "username": username, "credential": credential}
+
+
+# --------------------------------------------------------------------------- Cloudflare TURN
+CLOUDFLARE_TURN_API = "https://rtc.live.cloudflare.com/v1/turn/keys"
+INIT_CONFIG_PATH = "/openavatarchat/initconfig"
+TURN_TTL_SECONDS = 1800  # longer than any visit (max 300 s) plus set-up; Cloudflare max is 48 h
+TURN_REUSE_SECONDS = 300  # one minted credential serves calls for 5 min, then a fresh one
+MAX_TURN_RESPONSE = 16 * 1024
+
+
+def cloudflare_turn_from_env(environ: Optional[Dict[str, str]] = None):
+    """(key_id, api_token) for Cloudflare Realtime TURN, or None. Both or neither."""
+    environ = os.environ if environ is None else environ
+    key_id = (environ.get("TURN_KEY_ID") or "").strip()
+    token = (environ.get("TURN_KEY_API_TOKEN") or "").strip()
+    if not key_id and not token:
+        return None
+    if not key_id or not token:
+        raise SystemExit("TURN_KEY_ID and TURN_KEY_API_TOKEN must be set together.")
+    if (environ.get("TURN_SERVER_URLS") or "").strip():
+        raise SystemExit("Use either Cloudflare TURN (TURN_KEY_ID) or static TURN_SERVER_URLS, not both.")
+    return key_id, token
+
+
+_PORT_53 = re.compile(r":53(?:[/?]|$)")
+
+
+def browser_safe_ice_servers(raw: Any) -> List[Dict[str, Any]]:
+    """Validate Cloudflare's iceServers and drop port-53 URLs (browsers block them and the
+    call would wait for a timeout, since we gather ICE without trickle)."""
+    servers: List[Dict[str, Any]] = []
+    for entry in raw if isinstance(raw, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        urls = entry.get("urls")
+        urls = [urls] if isinstance(urls, str) else urls
+        urls = [u for u in (urls or []) if isinstance(u, str) and u.startswith(("stun:", "turn:", "turns:"))
+                and not _PORT_53.search(u)]
+        if not urls:
+            continue
+        server: Dict[str, Any] = {"urls": urls}
+        if isinstance(entry.get("username"), str) and isinstance(entry.get("credential"), str):
+            server["username"] = entry["username"]
+            server["credential"] = entry["credential"]
+        servers.append(server)
+    return servers
+
+
+class CloudflareTurnMinter:
+    """Mints short-lived TURN credentials from the long-term TURN key, server side only.
+
+    The key token never leaves the pod; browsers only ever receive credentials that expire
+    after TURN_TTL_SECONDS. Never logs credentials or the key.
+    """
+
+    def __init__(self, key_id: str, token: str, ttl: int = TURN_TTL_SECONDS,
+                 reuse: int = TURN_REUSE_SECONDS, timeout: float = 5.0,
+                 opener: Optional[Callable[[urllib.request.Request, float], Any]] = None,
+                 clock: Callable[[], float] = time.monotonic):
+        if not key_id or not token:
+            raise ValueError("TURN key id and token required")
+        self._key_id = key_id
+        self._token = token
+        self.ttl = ttl
+        self.reuse = reuse
+        self.timeout = timeout
+        self._opener = opener or (lambda request, t: urllib.request.urlopen(request, timeout=t))  # noqa: S310
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._cached: Optional[List[Dict[str, Any]]] = None
+        self._cached_at = 0.0
+
+    def _request(self) -> urllib.request.Request:
+        key = urllib.parse.quote(self._key_id, safe="")
+        return urllib.request.Request(
+            f"{CLOUDFLARE_TURN_API}/{key}/credentials/generate-ice-servers",
+            data=json.dumps({"ttl": self.ttl}).encode("utf-8"),
+            method="POST",
+            headers={"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"},
+        )
+
+    def ice_servers(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            now = self._clock()
+            if self._cached is not None and now - self._cached_at < self.reuse:
+                return [dict(s) for s in self._cached]
+            response = self._opener(self._request(), self.timeout)
+            try:
+                status = getattr(response, "status", 200)
+                body = response.read(MAX_TURN_RESPONSE + 1)
+            finally:
+                close = getattr(response, "close", None)
+                if close:
+                    close()
+            if status not in (200, 201) or len(body) > MAX_TURN_RESPONSE:
+                raise RuntimeError("turn_mint_failed")
+            servers = browser_safe_ice_servers(json.loads(body.decode("utf-8")).get("iceServers"))
+            if not any("credential" in s for s in servers):
+                raise RuntimeError("turn_mint_failed")
+            self._cached, self._cached_at = servers, now
+            return [dict(s) for s in servers]
+
+
+class TurnInjectingMiddleware:
+    """Replaces rtc_configuration in GET /openavatarchat/initconfig with freshly minted
+    Cloudflare TURN credentials. If minting fails the original (STUN-only) config passes
+    through, so a TURN outage degrades to direct connections instead of breaking calls."""
+
+    def __init__(self, app, minter: CloudflareTurnMinter, on_error: Optional[Callable[[str], None]] = None):
+        self.app = app
+        self.minter = minter
+        self.on_error = on_error or (lambda reason: None)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http" or scope.get("path") != INIT_CONFIG_PATH or scope.get("method") != "GET":
+            return await self.app(scope, receive, send)
+        start: Dict[str, Any] = {}
+        chunks: List[bytes] = []
+
+        async def capture(message):
+            if message["type"] == "http.response.start":
+                start.update(message)
+            elif message["type"] == "http.response.body":
+                chunks.append(message.get("body", b""))
+
+        await self.app(scope, receive, capture)
+        body = b"".join(chunks)
+        status = start.get("status", 500)
+        if status == 200:
+            try:
+                config = json.loads(body.decode("utf-8"))
+                import asyncio
+                servers = await asyncio.get_running_loop().run_in_executor(None, self.minter.ice_servers)
+                config["rtc_configuration"] = {"iceServers": servers}
+                body = json.dumps(config).encode("utf-8")
+            except Exception as error:  # never log credentials; type only
+                self.on_error(type(error).__name__)
+        headers = [(k, v) for k, v in start.get("headers", []) if k.lower() not in (b"content-length",)]
+        headers.append((b"content-length", str(len(body)).encode()))
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
 
 
 def ssl_options_from_env(environ: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -235,7 +381,15 @@ def main():  # pragma: no cover - requires the GPU image
     engine = ChatEngine()
     engine.initialize(engine_config, app=app, ui=ui, parent_block=parent_block)
 
-    protected = BearerAuthMiddleware(app, secret)
+    inner = app
+    cloudflare_turn = cloudflare_turn_from_env()
+    if cloudflare_turn is not None:
+        from loguru import logger as _logger
+        inner = TurnInjectingMiddleware(
+            app, CloudflareTurnMinter(*cloudflare_turn),
+            on_error=lambda kind: _logger.warning(f"TURN credential minting failed ({kind}); STUN only"),
+        )
+    protected = BearerAuthMiddleware(inner, secret)
     host = os.environ.get("AVATAR_HOST", "0.0.0.0")
     port = int(os.environ.get("AVATAR_PORT", "8282"))
 

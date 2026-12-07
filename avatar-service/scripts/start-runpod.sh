@@ -28,7 +28,11 @@ if [ -n "${TURN_SERVER_URLS:-}" ] && { [ -z "${TURN_USERNAME:-}" ] || [ -z "${TU
   echo "Refusing to start: TURN_SERVER_URLS needs TURN_USERNAME and TURN_CREDENTIAL." >&2
   exit 1
 fi
-if [ -z "${TURN_SERVER_URLS:-}" ]; then
+if { [ -n "${TURN_KEY_ID:-}" ] && [ -z "${TURN_KEY_API_TOKEN:-}" ]; } || { [ -z "${TURN_KEY_ID:-}" ] && [ -n "${TURN_KEY_API_TOKEN:-}" ]; }; then
+  echo "Refusing to start: TURN_KEY_ID and TURN_KEY_API_TOKEN must be set together." >&2
+  exit 1
+fi
+if [ -z "${TURN_SERVER_URLS:-}" ] && [ -z "${TURN_KEY_ID:-}" ]; then
   echo "Warning: no TURN relay configured; many RunPod pods cannot accept direct UDP media." >&2
 fi
 
