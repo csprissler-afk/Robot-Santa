@@ -97,7 +97,9 @@ async function gpuJson(
   try {
     const response = await fetch(`${service.url}${path}`, {
       ...init,
-      redirect: "error",
+      // Cloudflare Workers rejects `redirect: "error"` at runtime; `manual` + `!response.ok`
+      // refuses all 3xx redirects without following them (and works in both Workers & Node).
+      redirect: "manual",
       headers: {
         ...(init.headers as Record<string, string> | undefined),
         Authorization: `Bearer ${service.secret}`,
@@ -105,11 +107,16 @@ async function gpuJson(
       signal: controller.signal,
     });
     if (!response.ok) {
+      console.warn(`avatar_gpu_http path=${path} status=${response.status}`);
       await response.body?.cancel().catch(() => {});
       throw new HttpError(503, "avatar_unavailable");
     }
     return JSON.parse(await readLimited(response, GPU_RESPONSE_LIMIT));
-  } catch {
+  } catch (error) {
+    if (!(error instanceof HttpError)) {
+      const kind = error instanceof Error ? `${error.name}:${error.message.slice(0, 80)}` : "unknown";
+      console.warn(`avatar_gpu_err path=${path} err=${kind}`);
+    }
     throw new HttpError(503, "avatar_unavailable");
   } finally {
     clearTimeout(timer);

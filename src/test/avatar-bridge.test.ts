@@ -521,10 +521,15 @@ describe("GPU fetch hardening", () => {
   it("refuses redirects", async () => {
     const v = await visit();
     liveAvatar();
-    const fetcher = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}));
+    const fetcher = vi.fn(
+      async (_url: string, _init: RequestInit) =>
+        new Response(null, { status: 302, headers: { Location: "https://other.example" } }),
+    );
     vi.stubGlobal("fetch", fetcher);
-    await parentCall(`/sessions/${v.session.id}/avatar/config`, v.cookie);
-    expect(fetcher.mock.calls[0]![1].redirect).toBe("error");
+    const r = await parentCall(`/sessions/${v.session.id}/avatar/config`, v.cookie);
+    expect(fetcher.mock.calls[0]![1].redirect).toBe("manual");
+    expect(r.status).toBe(503);
+    expect((await r.json()).error).toBe("avatar_unavailable");
   });
   it("caps the GPU response body and does not start the visit", async () => {
     const v = await visit();
