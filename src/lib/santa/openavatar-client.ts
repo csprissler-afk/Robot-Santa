@@ -402,8 +402,9 @@ export function blankCanvasVideo(): PlaceholderTrack | null {
     const canvas = document.createElement("canvas");
     canvas.width = PLACEHOLDER_VIDEO_SIZE;
     canvas.height = PLACEHOLDER_VIDEO_SIZE;
-    const capture = (canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream })
-      .captureStream;
+    const capture = (
+      canvas as HTMLCanvasElement & { captureStream?: (fps?: number) => MediaStream }
+    ).captureStream;
     if (typeof capture !== "function") return null; // e.g. jsdom, very old browsers
     const ctx = canvas.getContext("2d");
     if (!ctx) return null;

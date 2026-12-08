@@ -373,7 +373,11 @@ class FakePeer extends EventTarget {
 
 function fakePlaceholder(kind: string) {
   const track = { kind, stop: vi.fn() };
-  return { track: track as unknown as MediaStreamTrack, stream: { kind } as unknown as MediaStream, stop: vi.fn() };
+  return {
+    track: track as unknown as MediaStreamTrack,
+    stream: { kind } as unknown as MediaStream,
+    stop: vi.fn(),
+  };
 }
 
 class FakeStream {
