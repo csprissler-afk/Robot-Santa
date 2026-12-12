@@ -42,7 +42,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(self.handlers["ElevenLabsTTS"]["module"], "tts/elevenlabs_tts/tts_handler_elevenlabs")
         self.assertEqual(self.handlers["ElevenLabsTTS"]["sample_rate"], 24000)
         self.assertIn("InterruptHandler", self.handlers)
-        self.assertEqual(self.handlers["SileroVad"]["end_delay"], 8000)
+        self.assertEqual(self.handlers["SileroVad"]["end_delay"], 5000)
         self.assertEqual(self.handlers["RtcClient"]["connection_ttl"], 360)
         self.assertEqual(self.config["chat_engine"]["concurrent_limit"], 1)
         # No upstream direct-LLM or alternative TTS handler may be active.

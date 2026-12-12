@@ -16,7 +16,7 @@ import numpy as np
 
 ELEVENLABS_BASE = "https://api.elevenlabs.io"
 SAMPLE_RATE = 24000
-READ_SIZE = 4800  # 100 ms of 16-bit mono at 24 kHz
+READ_SIZE = 2400  # 50 ms of 16-bit mono at 24 kHz for lower TTS-to-avatar latency
 _TAG_RE = re.compile(r"<\|.*?\|>")
 
 
