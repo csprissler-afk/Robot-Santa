@@ -330,7 +330,7 @@ export function providers(env: Env, config: Config): Providers {
       if (!env.ELEVENLABS_API_KEY) throw new Error("ElevenLabs configuration required");
       const model = config.voiceModel || env.ELEVENLABS_MODEL || "eleven_v3";
       const response = await checked(
-        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(env.ELEVENLABS_VOICE_ID || "fnYMz3F5gMEDGMWcH1ex")}?output_format=mp3_44100_64`,
+        `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(env.ELEVENLABS_VOICE_ID || "MDLAMJ0jxkpYkjXbmG4t")}?output_format=mp3_44100_64`,
         {
           method: "POST",
           headers: { "xi-api-key": env.ELEVENLABS_API_KEY, "Content-Type": "application/json" },
