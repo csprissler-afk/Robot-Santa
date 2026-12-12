@@ -40,6 +40,7 @@ type Settings = {
   turnstileSiteKey: string;
   paymentsEnabled: boolean;
   stagingFreeTest?: boolean;
+  stagingQuickTest?: boolean;
 };
 const money = (cents: number) =>
   new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" }).format(cents / 100);
@@ -222,6 +223,7 @@ export function CommercialSanta() {
     notes: "",
     language: "en",
   });
+  const [quick, setQuick] = useState({ name: "", approvedGift: "" });
   const refreshParent = async () => {
     try {
       setParent(await api("/parent"));
@@ -371,6 +373,50 @@ export function CommercialSanta() {
           <p className="demo-notice">
             Private live-provider staging · real AI, voice, media &amp; email, no retail fee charged
           </p>
+        )}
+        {config?.stagingQuickTest && !config.maintenance && (
+          <section className="quick-test-panel" aria-labelledby="quick-test-title">
+            <p className="eyebrow">Adults only · private staging</p>
+            <h2 id="quick-test-title">Adult Staging Quick Test</h2>
+            <p>
+              Skips checkout, verification and email so invited adults can try a live Santa call in
+              one click. Not for children: media moderation may be bypassed on staging.
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void task(async () => {
+                  const result = (await api("/staging/quick-test", {
+                    name: quick.name,
+                    approvedGift: quick.approvedGift,
+                  })) as { session: { id: string } };
+                  setQuick({ name: "", approvedGift: "" });
+                  await refreshParent();
+                  await loadVisit(result.session.id);
+                });
+              }}
+            >
+              <div className="setup-grid">
+                <label>
+                  Name (optional)
+                  <input
+                    maxLength={40}
+                    value={quick.name}
+                    onChange={(e) => setQuick({ ...quick, name: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Gift (optional)
+                  <input
+                    maxLength={120}
+                    value={quick.approvedGift}
+                    onChange={(e) => setQuick({ ...quick, approvedGift: e.target.value })}
+                  />
+                </label>
+              </div>
+              <button disabled={busy}>Quick Test Call with Santa</button>
+            </form>
+          </section>
         )}
         <section className="parent-hero">
           <div>

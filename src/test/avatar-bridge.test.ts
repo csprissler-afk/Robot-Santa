@@ -7,6 +7,8 @@ import { fulfillPayment, handleRequest } from "../../worker/api";
 import { beginSession, getSession, reserveSession } from "../../worker/service";
 import { parentCookie, token } from "../../worker/security";
 import {
+  AVATAR_BUSY_RETRY_MS,
+  avatarOffer,
   avatarServiceOrigin,
   personalizedGreeting,
   safeFirstName,
@@ -217,10 +219,7 @@ describe("avatar offer", () => {
   });
   for (const [label, reply] of [
     ["HTTP 503", () => new Response("busy", { status: 503 })],
-    [
-      "concurrency failure",
-      () => Response.json({ status: "failed", meta: { error: "concurrency_limit_reached" } }),
-    ],
+    ["other fastrtc failure", () => Response.json({ status: "failed", meta: { error: "x" } })],
     ["network error", () => Promise.reject(new Error("down"))],
   ] as const)
     it(`does not start the visit when the GPU reports ${label}`, async () => {
@@ -234,6 +233,72 @@ describe("avatar offer", () => {
       expect(s.status).toBe("reserved");
       expect(s.started_at).toBeNull();
     });
+  const busy = () =>
+    Response.json({ status: "failed", meta: { error: "concurrency_limit_reached" } });
+  it("retries a busy GPU once after AVATAR_BUSY_RETRY_MS and then connects", async () => {
+    const v = await visit();
+    liveAvatar();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(busy())
+      .mockResolvedValueOnce(Response.json({ sdp: "v=0 answer sdp", type: "answer" }));
+    vi.stubGlobal("fetch", fetcher);
+    const pending = parentCall(`/sessions/${v.session.id}/avatar/offer`, v.cookie, offer);
+    let res: Response;
+    try {
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+      // vi.waitFor also advances fake time while polling, so check well inside the window.
+      await vi.advanceTimersByTimeAsync(AVATAR_BUSY_RETRY_MS / 2);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(AVATAR_BUSY_RETRY_MS);
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+      res = await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(res.status).toBe(200);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect((await getSession(env, v.session.id)).status).toBe("conversation");
+  });
+  it("returns avatar_busy without starting the visit when still busy after one retry", async () => {
+    const v = await visit();
+    liveAvatar();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const fetcher = vi.fn(async () => busy());
+    vi.stubGlobal("fetch", fetcher);
+    const pending = parentCall(`/sessions/${v.session.id}/avatar/offer`, v.cookie, offer);
+    let res: Response;
+    try {
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+      await vi.advanceTimersByTimeAsync(AVATAR_BUSY_RETRY_MS);
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+      res = await pending;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(res.status).toBe(503);
+    expect((await res.json()).error).toBe("avatar_busy");
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const s = await getSession(env, v.session.id);
+    expect(s.status).toBe("reserved");
+    expect(s.started_at).toBeNull();
+  });
+  it("honours a custom busy retry delay", async () => {
+    const v = await visit();
+    liveAvatar();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => busy()),
+    );
+    const s = await getSession(env, v.session.id);
+    await expect(
+      avatarOffer(env, s, { ...offer, type: "offer" as const }, { busyRetryMs: 0 }),
+    ).rejects.toMatchObject({
+      status: 503,
+      message: "avatar_busy",
+    });
+  });
   it("accepts SDP up to 32000 characters but not beyond", async () => {
     const v = await visit();
     const big = { sdp: "v".repeat(20000), type: "offer" };

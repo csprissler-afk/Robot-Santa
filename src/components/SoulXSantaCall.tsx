@@ -42,6 +42,8 @@ const STATUS: Record<SantaState, string> = {
 };
 
 function friendly(code: string) {
+  if (code === "avatar_busy")
+    return "Santa is finishing another call. Please wait about 30 seconds, then press “Try again”.";
   if (code === "avatar_unavailable")
     return "Santa’s video line is busy right now. Please try again in a moment.";
   if (code === "conversation_ended") return "This visit’s chat with Santa has finished.";

@@ -114,7 +114,8 @@ async function gpuJson(
     return JSON.parse(await readLimited(response, GPU_RESPONSE_LIMIT));
   } catch (error) {
     if (!(error instanceof HttpError)) {
-      const kind = error instanceof Error ? `${error.name}:${error.message.slice(0, 80)}` : "unknown";
+      const kind =
+        error instanceof Error ? `${error.name}:${error.message.slice(0, 80)}` : "unknown";
       console.warn(`avatar_gpu_err path=${path} err=${kind}`);
     }
     throw new HttpError(503, "avatar_unavailable");
@@ -199,7 +200,23 @@ export const offerSchema = z.object({
   type: z.literal("offer"),
 });
 
-export async function avatarOffer(env: Env, s: Session, data: z.infer<typeof offerSchema>) {
+/** fastrtc frees its single slot ~30 s after an abandoned peer; one short retry rides out races. */
+export const AVATAR_BUSY_RETRY_MS = 3000;
+type GpuAnswer = {
+  sdp?: unknown;
+  type?: unknown;
+  status?: unknown;
+  meta?: { error?: unknown } | null;
+} | null;
+const gpuBusy = (answer: GpuAnswer) =>
+  answer?.status === "failed" && answer.meta?.error === "concurrency_limit_reached";
+
+export async function avatarOffer(
+  env: Env,
+  s: Session,
+  data: z.infer<typeof offerSchema>,
+  options: { busyRetryMs?: number } = {},
+) {
   requireActive(s);
   await rateLimit(env, `avatar-offer:${s.id}`, 10);
   if (mockMode(env)) {
@@ -217,16 +234,26 @@ export async function avatarOffer(env: Env, s: Session, data: z.infer<typeof off
   if (!service) throw new HttpError(503, "avatar_unavailable");
   // The GPU must accept the call BEFORE the visit clock starts, so a busy or offline pod
   // never consumes the child's visit. webrtc_id is always the server-side session id.
-  const answer = (await gpuJson(
-    service,
-    "/webrtc/offer",
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sdp: data.sdp, type: "offer", webrtc_id: s.id }),
-    },
-    15000,
-  )) as { sdp?: unknown; type?: unknown; status?: unknown } | null;
+  const offer = () =>
+    gpuJson(
+      service,
+      "/webrtc/offer",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sdp: data.sdp, type: "offer", webrtc_id: s.id }),
+      },
+      15000,
+    ) as Promise<GpuAnswer>;
+  let answer = await offer();
+  if (gpuBusy(answer)) {
+    // A busy pod never starts the visit clock; wait once for a stale peer to be released.
+    await new Promise((resolve) =>
+      setTimeout(resolve, options.busyRetryMs ?? AVATAR_BUSY_RETRY_MS),
+    );
+    answer = await offer();
+    if (gpuBusy(answer)) throw new HttpError(503, "avatar_busy");
+  }
   if (
     answer?.type !== "answer" ||
     typeof answer.sdp !== "string" ||

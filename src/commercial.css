@@ -427,3 +427,13 @@
   padding: 16px 28px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
 }
+.quick-test-panel {
+  margin: 24px 0;
+  padding: 24px 28px;
+  border: 2px solid #d8b25a;
+  border-radius: 12px;
+  background: #3a2f1d;
+}
+.quick-test-panel h2 {
+  margin: 4px 0 8px;
+}

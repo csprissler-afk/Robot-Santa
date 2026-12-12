@@ -1093,6 +1093,113 @@ describe("authorization and costs", () => {
     expect(closingTurn.transitionToWorkshop).toBe(true);
     expect(closingTurn.text).toContain("special peek at my workshop");
   });
+  function quickTestEnv() {
+    env.APP_MODE = "live";
+    env.LIVE_TESTING = "true";
+    env.STAGING_FREE_TEST = "true";
+    env.STAGING_QUICK_TEST = "true";
+    env.PAYMENTS_ENABLED = "false";
+    env.LAUNCH_APPROVED = "false";
+  }
+  it("staging quick test creates a 6-credit adult test purchase, reserves a visit and sets the parent cookie", async () => {
+    quickTestEnv();
+    const fetcher = vi.spyOn(globalThis, "fetch");
+    expect((await (await call("/config")).json()).stagingQuickTest).toBe(true);
+    const res = await call("/staging/quick-test", { name: "Alex", approvedGift: "a red bike" });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Set-Cookie")).toMatch(/^santa_parent=/);
+    const { session: s } = await res.json();
+    expect(s.status).toBe("reserved");
+    expect(JSON.parse(s.setup)).toMatchObject({ name: "Alex", approvedGift: "a red bike" });
+    const order = await db
+      .prepare("SELECT * FROM orders WHERE id=?")
+      .bind(s.purchase_id)
+      .first<{ consent_version: string; credits: number; amount: number }>();
+    expect(order).toMatchObject({
+      consent_version: adapters.QUICK_TEST_CONSENT,
+      credits: 6,
+      amount: 0,
+    });
+    const p = await db
+      .prepare("SELECT * FROM purchases WHERE id=?")
+      .bind(s.purchase_id)
+      .first<{ email: string }>();
+    expect(p!.email).toBe(adapters.QUICK_TEST_EMAIL);
+    const credits = await db
+      .prepare("SELECT state FROM credits WHERE purchase_id=? ORDER BY ordinal")
+      .bind(s.purchase_id)
+      .all<{ state: string }>();
+    expect(credits.results.map((c: { state: string }) => c.state)).toEqual([
+      "reserved",
+      ...Array(5).fill("available"),
+    ]);
+    // No Turnstile, Stripe or email: nothing leaves the Worker, and no access email is queued.
+    expect(fetcher).not.toHaveBeenCalled();
+    expect((await db.prepare("SELECT * FROM mail_outbox").all()).results).toHaveLength(0);
+    const cookie = res.headers.get("Set-Cookie")!.split(";")[0]!;
+    expect((await (await call("/parent", undefined, cookie)).json()).remaining).toBe(5);
+  });
+  for (const [label, change] of [
+    ["STAGING_QUICK_TEST off", { STAGING_QUICK_TEST: "false" }],
+    ["STAGING_QUICK_TEST unset", { STAGING_QUICK_TEST: undefined }],
+    ["STAGING_FREE_TEST off", { STAGING_FREE_TEST: "false" }],
+    ["LIVE_TESTING off", { LIVE_TESTING: "false" }],
+    ["mock mode", { APP_MODE: "mock" }],
+    ["PAYMENTS_ENABLED", { PAYMENTS_ENABLED: "true" }],
+    ["LAUNCH_APPROVED", { LAUNCH_APPROVED: "true" }],
+  ] as const)
+    it(`staging quick test fails closed (403) with ${label}`, async () => {
+      quickTestEnv();
+      Object.assign(env, change);
+      const res = await call("/staging/quick-test", {});
+      expect(res.status).toBe(403);
+      expect((await res.json()).error).toBe("quick_test_disabled");
+      expect((await (await call("/config")).json()).stagingQuickTest).toBe(false);
+      expect((await db.prepare("SELECT * FROM purchases").all()).results).toHaveLength(0);
+    });
+  it("staging quick test requires same origin and is rate limited", async () => {
+    quickTestEnv();
+    const foreign = await handleRequest(
+      new Request(env.APP_ORIGIN + "/api/staging/quick-test", {
+        method: "POST",
+        headers: { Origin: "https://evil.example", "Content-Type": "application/json" },
+        body: "{}",
+      }),
+      env,
+    );
+    expect(foreign.status).toBe(403);
+    expect((await db.prepare("SELECT * FROM purchases").all()).results).toHaveLength(0);
+    for (let i = 0; i < 5; i++) expect((await call("/staging/quick-test", {})).status).toBe(200);
+    expect((await call("/staging/quick-test", {})).status).toBe(429);
+  });
+  it("quick-test keepsakes are never emailed to the placeholder address", async () => {
+    const id = token();
+    await db
+      .prepare(
+        "INSERT INTO orders(id,package,amount,credits,consent_version,created_at) VALUES(?,?,?,?,?,?)",
+      )
+      .bind(id, "family", 0, 6, adapters.QUICK_TEST_CONSENT, now)
+      .run();
+    await db
+      .prepare(
+        "INSERT INTO purchases(id,checkout_id,email,package,amount,credits,created_at) VALUES(?,?,?,?,?,?,?)",
+      )
+      .bind(id, `staging-quick-test-${id}`, adapters.QUICK_TEST_EMAIL, "family", 0, 6, now)
+      .run();
+    const s = await reserveSession(env, id, token(), setup, config);
+    const started = await beginSession(env, s);
+    await commitGift(env, started, surpriseGift());
+    for (let i = 0; i < 3; i++) await processJob(env, s.id);
+    now += 180001;
+    await tickSession(env, started);
+    const provider = adapters.providers(env, config);
+    const email = vi.fn();
+    vi.spyOn(adapters, "providers").mockReturnValue({ ...provider, email });
+    await processJob(env, s.id);
+    expect(email).not.toHaveBeenCalled();
+    expect((await db.prepare("SELECT email_state FROM jobs").first()).email_state).toBe("demo");
+    expect((await db.prepare("SELECT setup FROM sessions").first()).setup).toBe("{}");
+  });
   it("allows STAGING_FREE_TEST only when live testing is on and both PAYMENTS_ENABLED and LAUNCH_APPROVED are off", async () => {
     env.APP_MODE = "live";
     env.LIVE_TESTING = "true";

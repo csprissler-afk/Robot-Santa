@@ -13,6 +13,9 @@
     "PAYMENTS_ENABLED": "false",
     "LAUNCH_APPROVED": "false",
     "LIVE_TESTING": "false",
+    // Adult-only staging shortcut (needs LIVE_TESTING + STAGING_FREE_TEST, payments and launch off).
+    // Keep "false" outside staging; it is ignored whenever PAYMENTS_ENABLED or LAUNCH_APPROVED is "true".
+    "STAGING_QUICK_TEST": "false",
     // Public HTTPS URL of the OpenAvatarChat + SoulX-FlashHead GPU pod (see docs/soulx-openavatar-setup.md).
     // AVATAR_SERVICE_SECRET is a Wrangler secret: `wrangler secret put AVATAR_SERVICE_SECRET` — never commit it.
     "AVATAR_SERVICE_URL": "https://REPLACE_WITH_AVATAR_SERVICE_URL",

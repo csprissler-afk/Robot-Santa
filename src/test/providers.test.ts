@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { providers } from "../../worker/providers";
+import { providers, stagingQuickTestAllowed } from "../../worker/providers";
+import { launchBlockers, serviceReadiness } from "../../worker/readiness";
 import { configSchema } from "../../worker/config";
 import { identifyGift } from "../lib/santa/experience";
 import type { Env } from "../../worker/types";
@@ -231,5 +232,71 @@ describe("media moderation fail-closed contracts", () => {
       await providers({ ...adultEnv, LAUNCH_APPROVED: "true" }, cfg).moderate(sampleMp4, "video"),
     ).toBe(false);
     expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("skips still-image moderation only when quick test AND adult unreviewed video are both allowed", async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    const quickEnv = {
+      ...env,
+      APP_MODE: "live",
+      LIVE_TESTING: "true",
+      PAYMENTS_ENABLED: "false",
+      LAUNCH_APPROVED: "false",
+      STAGING_FREE_TEST: "true",
+      STAGING_QUICK_TEST: "true",
+      ADULT_TESTING_UNREVIEWED_VIDEO: "true",
+    } as Env;
+    const cfg = configSchema.parse({});
+    expect(stagingQuickTestAllowed(quickEnv)).toBe(true);
+    expect(await providers(quickEnv, cfg).moderate(samplePng, "image")).toBe(true);
+    // Still requires real image bytes.
+    expect(await providers(quickEnv, cfg).moderate(new Uint8Array([1, 2, 3, 4]), "image")).toBe(
+      false,
+    );
+    for (const change of [
+      { ADULT_TESTING_UNREVIEWED_VIDEO: "false" },
+      { STAGING_QUICK_TEST: "false" },
+      { STAGING_FREE_TEST: "false" },
+      { PAYMENTS_ENABLED: "true" },
+      { LAUNCH_APPROVED: "true" },
+    ])
+      expect(await providers({ ...quickEnv, ...change }, cfg).moderate(samplePng, "image")).toBe(
+        false,
+      );
+    // Without LIVE_TESTING, live providers refuse outright (also fail-closed).
+    await expect(
+      providers({ ...quickEnv, LIVE_TESTING: "false" }, cfg).moderate(samplePng, "image"),
+    ).rejects.toThrow();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("readiness reports quick test state and lists every active adult-testing bypass as a launch blocker", () => {
+    expect(launchBlockers({})).toEqual([]);
+    const ready = serviceReadiness({
+      APP_MODE: "live",
+      LIVE_TESTING: "true",
+      STAGING_FREE_TEST: "true",
+      STAGING_QUICK_TEST: "true",
+      ADULT_TESTING_UNREVIEWED_VIDEO: "true",
+      PAYMENTS_ENABLED: "false",
+      LAUNCH_APPROVED: "false",
+    });
+    expect(ready.stagingQuickTest).toBe(true);
+    expect(ready.adultTestingUnreviewedVideo).toBe(true);
+    expect(ready.launchBlockers).toEqual([
+      "STAGING_QUICK_TEST",
+      "STAGING_FREE_TEST",
+      "ADULT_TESTING_UNREVIEWED_VIDEO",
+      "LIVE_TESTING",
+    ]);
+    // Flags still listed as blockers even when PAYMENTS_ENABLED disables their effect.
+    const paid = serviceReadiness({
+      APP_MODE: "live",
+      LIVE_TESTING: "true",
+      STAGING_QUICK_TEST: "true",
+      PAYMENTS_ENABLED: "true",
+    });
+    expect(paid.stagingQuickTest).toBe(false);
+    expect(paid.adultTestingUnreviewedVideo).toBe(false);
+    expect(paid.launchBlockers).toEqual(["STAGING_QUICK_TEST", "LIVE_TESTING"]);
   });
 });

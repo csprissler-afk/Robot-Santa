@@ -32,6 +32,7 @@ export interface Env {
   PAYMENTS_ENABLED?: string;
   LAUNCH_APPROVED?: string;
   STAGING_FREE_TEST?: string;
+  STAGING_QUICK_TEST?: string;
   ADULT_TESTING_UNREVIEWED_VIDEO?: string;
   STRIPE_SECRET_KEY?: string;
   STRIPE_WEBHOOK_SECRET?: string;

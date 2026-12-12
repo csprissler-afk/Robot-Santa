@@ -238,6 +238,26 @@ export function adultUnreviewedVideoAllowed(env: Env): boolean {
   );
 }
 
+export const QUICK_TEST_CONSENT = "adult-staging-quick-test-bypass";
+/** Reserved .invalid address: quick-test keepsakes are never emailed (see jobs.ts). */
+export const QUICK_TEST_EMAIL = "staging-quick-test@local.invalid";
+
+/**
+ * Adult-only staging shortcut (owner + invited adults behind Cloudflare Access): one-click
+ * live calls without checkout. Fails closed: every flag must be exactly right, and it can
+ * never be active once payments or launch are switched on.
+ */
+export function stagingQuickTestAllowed(env: Partial<Env>): boolean {
+  return (
+    env.APP_MODE === "live" &&
+    env.LIVE_TESTING === "true" &&
+    env.STAGING_FREE_TEST === "true" &&
+    env.STAGING_QUICK_TEST === "true" &&
+    env.PAYMENTS_ENABLED !== "true" &&
+    env.LAUNCH_APPROVED !== "true"
+  );
+}
+
 export function providers(env: Env, config: Config): Providers {
   if (mockMode(env))
     return {
@@ -402,6 +422,15 @@ export function providers(env: Env, config: Config): Providers {
       if (!mimeType) return false;
       // Strictly locked adult-only staging override for video while still images stay moderated.
       if (kind === "video" && bytes.length <= MAX_VIDEO_BYTES && adultUnreviewedVideoAllowed(env))
+        return true;
+      // Adult quick-test staging also skips still-image review, only when BOTH adult bypasses
+      // are on (both already exclude PAYMENTS_ENABLED and LAUNCH_APPROVED).
+      if (
+        kind === "image" &&
+        bytes.length <= MAX_VIDEO_BYTES &&
+        adultUnreviewedVideoAllowed(env) &&
+        stagingQuickTestAllowed(env)
+      )
         return true;
       const parsedLimit = Number(env.MODERATION_MAX_INLINE_BYTES);
       const maxInlineBytes =

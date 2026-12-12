@@ -26,7 +26,13 @@ import {
   voice,
 } from "./service";
 import { deleteSession } from "./jobs";
-import { adultUnreviewedVideoAllowed, providers } from "./providers";
+import {
+  adultUnreviewedVideoAllowed,
+  providers,
+  QUICK_TEST_CONSENT,
+  QUICK_TEST_EMAIL,
+  stagingQuickTestAllowed,
+} from "./providers";
 import { receiveEmailEvent } from "./email-webhook";
 import { serviceReadiness } from "./readiness";
 import {
@@ -224,9 +230,31 @@ async function route(request: Request, env: Env): Promise<Response> {
       turnstileSiteKey: env.TURNSTILE_SITE_KEY ?? "",
       paymentsEnabled: env.PAYMENTS_ENABLED === "true",
       stagingFreeTest,
+      stagingQuickTest: stagingQuickTestAllowed(env),
       businessName: env.BUSINESS_NAME || "Santa Call",
       supportEmail: z.email().safeParse(env.SUPPORT_EMAIL).success ? env.SUPPORT_EMAIL : "",
     });
+  // Adult-only staging shortcut: no checkout, Turnstile or email. Fails closed (403) unless
+  // stagingQuickTestAllowed(); never available with payments or launch enabled.
+  if (path === "/api/staging/quick-test" && request.method === "POST") {
+    if (!stagingQuickTestAllowed(env)) throw new HttpError(403, "quick_test_disabled");
+    if (config.maintenance) throw new HttpError(503, "maintenance");
+    await rateLimit(env, `quick-test:${request.headers.get("CF-Connecting-IP") ?? "local"}`, 5);
+    const setup = setupSchema.parse((await body(request)) ?? {});
+    const id = token();
+    const now = Date.now();
+    // Purchase insert fires the issue_credits trigger (6 credits). No mail_outbox: no email.
+    await env.DB.batch([
+      env.DB.prepare(
+        "INSERT INTO orders(id,package,amount,credits,consent_version,created_at) VALUES(?,?,?,?,?,?)",
+      ).bind(id, "family", 0, 6, QUICK_TEST_CONSENT, now),
+      env.DB.prepare(
+        "INSERT INTO purchases(id,checkout_id,email,package,amount,credits,created_at) VALUES(?,?,?,?,?,?,?)",
+      ).bind(id, `staging-quick-test-${id}`, QUICK_TEST_EMAIL, "family", 0, 6, now),
+    ]);
+    const session = await reserveSession(env, id, token(), setup, config);
+    return response({ session }, 200, { "Set-Cookie": await parentCookie(env, id) });
+  }
   if (path === "/api/checkout" && request.method === "POST") {
     if (config.maintenance) throw new HttpError(503, "maintenance");
     await rateLimit(env, `checkout:${request.headers.get("CF-Connecting-IP") ?? "local"}`, 5);

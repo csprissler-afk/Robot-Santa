@@ -1,5 +1,10 @@
 import { configuration, mockMode } from "./config";
-import { adultUnreviewedVideoAllowed, providers } from "./providers";
+import {
+  adultUnreviewedVideoAllowed,
+  providers,
+  QUICK_TEST_EMAIL,
+  stagingQuickTestAllowed,
+} from "./providers";
 import { failSession, getSession, reserveCost, tickSession } from "./service";
 import { signedMedia, token } from "./security";
 import { maintenanceBatch } from "./maintenance";
@@ -215,9 +220,11 @@ export async function deliverKeepsakes(env: Env, id: string) {
       const fallbackNotice =
         job.error === "video_failsafe"
           ? "The video is a generic TEST FAILSAFE VIDEO, not a personalized Runway scene."
-          : adultUnreviewedVideoAllowed(env)
-            ? "Unreviewed adult staging preview: the workshop still passed automated image moderation, while video moderation was skipped for private adult testing only."
-            : "The workshop video was generated for this visit.";
+          : adultUnreviewedVideoAllowed(env) && stagingQuickTestAllowed(env)
+            ? "Unreviewed adult staging quick test: image and video moderation were both skipped for private adult testing only."
+            : adultUnreviewedVideoAllowed(env)
+              ? "Unreviewed adult staging preview: the workshop still passed automated image moderation, while video moderation was skipped for private adult testing only."
+              : "The workshop video was generated for this visit.";
       const expectation = gift.surprise
         ? "Your child saw a wrapped surprise; no particular contents were revealed or promised."
         : "Your child may expect something similar on Christmas morning. Please keep this in mind when planning your Christmas purchases.";
@@ -235,6 +242,16 @@ export async function deliverKeepsakes(env: Env, id: string) {
       .bind(id)
       .first();
     if (!active) return;
+    if (purchase.email === QUICK_TEST_EMAIL) {
+      // Adult staging quick test: no real inbox; keepsake stays in the parent area only.
+      await env.DB.prepare(
+        "UPDATE jobs SET email_state='demo' WHERE session_id=? AND state='ready'",
+      )
+        .bind(id)
+        .run();
+      await env.DB.prepare("UPDATE sessions SET setup='{}' WHERE id=?").bind(id).run();
+      return;
+    }
     const receipt = await providers(env, config).email(
       `keepsake/${id}`,
       purchase.email,

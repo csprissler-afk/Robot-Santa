@@ -1,4 +1,17 @@
 import type { Env } from "./types";
+import { adultUnreviewedVideoAllowed, stagingQuickTestAllowed } from "./providers";
+
+/** Adult-testing bypass flags that are switched on; each must be off before a real launch. */
+export function launchBlockers(env: Partial<Env>): string[] {
+  const on = (name: keyof Env) => env[name] === "true";
+  const blockers: string[] = [];
+  if (on("STAGING_QUICK_TEST")) blockers.push("STAGING_QUICK_TEST");
+  if (on("STAGING_FREE_TEST")) blockers.push("STAGING_FREE_TEST");
+  if (on("ADULT_TESTING_UNREVIEWED_VIDEO")) blockers.push("ADULT_TESTING_UNREVIEWED_VIDEO");
+  if (on("LIVE_TESTING")) blockers.push("LIVE_TESTING");
+  return blockers;
+}
+
 export function serviceReadiness(env: Partial<Env>) {
   const present = (name: keyof Env) => {
     const value = env[name];
@@ -50,6 +63,9 @@ export function serviceReadiness(env: Partial<Env>) {
     liveTesting: env.LIVE_TESTING === "true",
     paymentsEnabled: env.PAYMENTS_ENABLED === "true",
     launchApproved: env.LAUNCH_APPROVED === "true",
+    stagingQuickTest: stagingQuickTestAllowed(env),
+    adultTestingUnreviewedVideo: adultUnreviewedVideoAllowed(env as Env),
+    launchBlockers: launchBlockers(env),
     bindings: {
       database: Boolean(env.DB),
       privateMedia: Boolean(env.MEDIA),
