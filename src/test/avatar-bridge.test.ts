@@ -16,7 +16,7 @@ import {
 } from "../../worker/avatar";
 import * as adapters from "../../worker/providers";
 import { serviceReadiness } from "../../worker/readiness";
-import { CLOSING, GREETING } from "../lib/santa/experience";
+import { CLOSING, GREETING, WORKSHOP_TRANSITION } from "../lib/santa/experience";
 import type { Env } from "../../worker/types";
 
 const SECRET = "avatar-test-secret-0123456789";
@@ -420,6 +420,67 @@ describe("avatar bridge turn", () => {
     ).json();
     expect(second.done).toBe(true);
     expect(second.speak).toBe(false);
+  });
+  it("marks the in-time closing line final and never repeats or re-voices it", async () => {
+    const v = await started();
+    // Inside the last 8 seconds: turn() answers CLOSING while the visit is still active.
+    now += (v.session.duration - 5) * 1000;
+    const first = await (
+      await bridge("turn", { sessionId: v.session.id, text: "one more thing", history: [] })
+    ).json();
+    expect(first).toMatchObject({
+      reply: CLOSING,
+      done: true,
+      readyForWorkshop: false,
+      speak: true,
+    });
+    expect((await getSession(env, v.session.id)).last_reply).toBe(CLOSING);
+    const voice = await voiceCosts(v.session.id);
+    expect(voice).toEqual([`${v.session.id}:avatar-voice:closing`]);
+    // A late trigger (silence continue, ASR echo) short-circuits: no second closing, no voice.
+    const turnsBefore = (await getSession(env, v.session.id)).turn_count;
+    const second = await (
+      await bridge("turn", {
+        sessionId: v.session.id,
+        text: "hello?",
+        history: [],
+        continuation: true,
+      })
+    ).json();
+    expect(second).toEqual({
+      reply: "",
+      done: true,
+      readyForWorkshop: false,
+      speak: false,
+      remaining: 0,
+    });
+    expect((await getSession(env, v.session.id)).turn_count).toBe(turnsBefore);
+    // Even after the clock runs out, the closing voice cost is never reserved twice.
+    now += 60000;
+    const third = await (
+      await bridge("turn", { sessionId: v.session.id, text: "bye", history: [] })
+    ).json();
+    expect(third.done).toBe(true);
+    expect(third.speak).toBe(false);
+    expect(await voiceCosts(v.session.id)).toEqual(voice);
+  });
+  it("short-circuits after the workshop transition line with readyForWorkshop", async () => {
+    const v = await started();
+    await db
+      .prepare("UPDATE sessions SET last_reply=? WHERE id=?")
+      .bind(WORKSHOP_TRANSITION, v.session.id)
+      .run();
+    const body = await (
+      await bridge("turn", { sessionId: v.session.id, text: "hi", history: [] })
+    ).json();
+    expect(body).toEqual({
+      reply: "",
+      done: true,
+      readyForWorkshop: true,
+      speak: false,
+      remaining: 0,
+    });
+    expect(await voiceCosts(v.session.id)).toEqual([]);
   });
   it("keeps captions but stops GPU voice when the spend cap is reached", async () => {
     const v = await started();

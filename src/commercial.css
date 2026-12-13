@@ -230,15 +230,25 @@
 .workshop {
   text-align: center;
 }
+/* Arrival from the Santa call: a warm glow that settles into the workshop scene. */
 .workshop-fade-in {
-  animation: workshop-reveal 0.55s ease both;
+  animation: workshop-reveal 0.9s cubic-bezier(0.22, 0.61, 0.36, 1) both;
 }
 @keyframes workshop-reveal {
   from {
     opacity: 0;
+    filter: brightness(1.25) saturate(0.85);
+    transform: scale(1.015);
   }
   to {
     opacity: 1;
+    filter: none;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workshop-fade-in {
+    animation: none;
   }
 }
 .workshop main {
@@ -436,4 +446,48 @@
 }
 .quick-test-panel h2 {
   margin: 4px 0 8px;
+}
+
+/* Santa → workshop handoff: Santa stays on stage while a warm curtain closes over him. */
+.soulx-curtain {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 12%;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(255, 214, 150, 0.18) 0%,
+    rgba(60, 30, 12, 0.72) 70%,
+    rgba(30, 14, 6, 0.88) 100%
+  );
+  color: #fff4dc;
+  font:
+    600 22px system-ui,
+    sans-serif;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+  pointer-events: none;
+}
+.soulx-fading .soulx-video {
+  opacity: 0.35;
+  filter: blur(1px) saturate(0.9);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .soulx-curtain {
+    animation: soulx-curtain-in 900ms ease-out both;
+  }
+  .soulx-fading .soulx-video {
+    transition:
+      opacity 900ms ease-out,
+      filter 900ms ease-out;
+  }
+  @keyframes soulx-curtain-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
 }

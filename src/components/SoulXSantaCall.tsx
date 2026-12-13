@@ -53,12 +53,36 @@ function friendly(code: string) {
 
 type Handoff = "none" | "opening" | "failed";
 
+/** Default length of the Santa → workshop curtain fade. */
+export const HANDOFF_FADE_MS = 900;
+
+function prefersReducedMotion() {
+  try {
+    return Boolean(globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+  } catch {
+    return false;
+  }
+}
+
+/** Volume is read-only on iOS Safari (and absent in some test DOMs): never let it throw. */
+function setVolume(el: HTMLVideoElement | null, value: number) {
+  if (!el) return;
+  try {
+    el.volume = Math.max(0, Math.min(1, value));
+  } catch {
+    /* read-only volume: the curtain still fades visually */
+  }
+}
+
 export function SoulXSantaCall({
   call,
   connect = connectAvatar,
+  handoffDelayMs,
 }: {
   call: SoulXCall;
   connect?: typeof connectAvatar;
+  /** Curtain fade length; defaults to HANDOFF_FADE_MS (0 when reduced motion is preferred). */
+  handoffDelayMs?: number;
 }) {
   const [state, setState] = useState<SantaState>("idle");
   const [mic, setMic] = useState<MicStatus | null>(null);
@@ -71,6 +95,10 @@ export function SoulXSantaCall({
   const [live, setLive] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [handoff, setHandoff] = useState<Handoff>("none");
+  const [curtain, setCurtain] = useState(false);
+  // Mirrors `curtain` for event callbacks created before the fade began.
+  const fading = useRef(false);
+  const fadeTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const connection = useRef<AvatarConnection | null>(null);
   const video = useRef<HTMLVideoElement | null>(null);
   const stage = useRef<HTMLDivElement | null>(null);
@@ -118,6 +146,39 @@ export function SoulXSantaCall({
     if (!ok && !unmounted.current) setHandoff("failed");
   }, []);
 
+  const clearFade = useCallback(() => {
+    for (const t of fadeTimers.current) clearTimeout(t);
+    fadeTimers.current = [];
+  }, []);
+
+  /** Natural end of the chat: fade Santa (picture and voice) out, then open the workshop. */
+  const fadeToWorkshop = useCallback(() => {
+    clearFade();
+    fading.current = true;
+    setCurtain(true);
+    // Santa has said goodbye: send no stray microphone audio while the curtain falls.
+    connection.current?.setMuted(true);
+    const total = prefersReducedMotion() ? 0 : Math.max(0, handoffDelayMs ?? HANDOFF_FADE_MS);
+    const el = video.current;
+    const startVolume = el && Number.isFinite(el.volume) ? el.volume : 1;
+    const steps = total > 0 ? 6 : 0;
+    for (let i = 1; i <= steps; i++)
+      fadeTimers.current.push(
+        setTimeout(
+          () => setVolume(video.current, startVolume * (1 - i / steps)),
+          (total * i) / steps,
+        ),
+      );
+    fadeTimers.current.push(
+      setTimeout(() => {
+        fadeTimers.current = [];
+        if (unmounted.current) return;
+        hangUp();
+        void openWorkshop("transition");
+      }, total),
+    );
+  }, [clearFade, handoffDelayMs, hangUp, openWorkshop]);
+
   const start = useCallback(async () => {
     hangUp();
     const mine = ++attempt.current;
@@ -126,6 +187,7 @@ export function SoulXSantaCall({
     setEnded(false);
     setSantaCaption("");
     setChildCaption("");
+    setVolume(video.current, 1); // a previous handoff fade may have left Santa silent
     const guard =
       <A extends unknown[]>(fn: (...args: A) => void) =>
       (...args: A) => {
@@ -143,11 +205,9 @@ export function SoulXSantaCall({
         }
         setHasVideo(true);
       }),
-      onHandoff: guard(() => {
-        hangUp();
-        void openWorkshop("transition");
-      }),
+      onHandoff: guard(() => fadeToWorkshop()),
       onError: guard((code: string) => {
+        if (fading.current) return; // the workshop fade already owns the teardown
         hangUp();
         setError(friendly(code));
       }),
@@ -173,15 +233,16 @@ export function SoulXSantaCall({
       setEnded(code === "conversation_ended");
       setError(friendly(code));
     }
-  }, [connect, hangUp, openWorkshop, playVideo]);
+  }, [connect, hangUp, fadeToWorkshop, playVideo]);
 
   useEffect(() => {
     unmounted.current = false;
     return () => {
       unmounted.current = true;
+      clearFade();
       hangUp();
     };
-  }, [hangUp]);
+  }, [clearFade, hangUp]);
 
   // Session poll keeps timeouts and workshop readiness authoritative on the server.
   const polling = live && state !== "ended";
@@ -197,32 +258,36 @@ export function SoulXSantaCall({
     return () => clearInterval(timer);
   }, [polling]);
 
-  if (handoff !== "none")
+  if (handoff === "failed")
     return (
       <div className="parent-app soulx-call">
         <main>
-          {handoff === "opening" ? (
-            <p role="status">Opening Santa’s workshop…</p>
-          ) : (
-            <div className="notice" role="alert">
-              <p>We couldn’t open the workshop just now. Your visit and keepsakes are saved.</p>
-              <button onClick={() => void openWorkshop("transition")}>
-                Try opening workshop again
-              </button>{" "}
-              <button className="subtle" onClick={() => latest.current.onLeave()}>
-                Back to parent area
-              </button>
-            </div>
-          )}
+          <div className="notice" role="alert">
+            <p>We couldn’t open the workshop just now. Your visit and keepsakes are saved.</p>
+            <button
+              onClick={() => {
+                fading.current = false;
+                setCurtain(false);
+                void openWorkshop("transition");
+              }}
+            >
+              Try opening workshop again
+            </button>{" "}
+            <button className="subtle" onClick={() => latest.current.onLeave()}>
+              Back to parent area
+            </button>
+          </div>
         </main>
       </div>
     );
 
-  const connected = live && state !== "ended";
+  // Santa stays on stage behind a warm curtain while the workshop opens: no blank page.
+  const transitioning = curtain || handoff === "opening";
+  const connected = live && state !== "ended" && !transitioning;
   return (
     <div className="parent-app soulx-call">
       <main>
-        <div className="soulx-stage" ref={stage}>
+        <div className={transitioning ? "soulx-stage soulx-fading" : "soulx-stage"} ref={stage}>
           <video
             ref={video}
             className={hasVideo ? "soulx-video live" : "soulx-video"}
@@ -231,10 +296,16 @@ export function SoulXSantaCall({
             poster="/santa-scene/poster.jpg"
             aria-label="Live video of Santa"
           />
-          <span className={`soulx-status soulx-${state}`} role="status">
-            {STATUS[state]}
-          </span>
-          {autoplayBlocked && (
+          {transitioning ? (
+            <div className="soulx-curtain" role="status">
+              <span>Heading to Santa’s workshop…</span>
+            </div>
+          ) : (
+            <span className={`soulx-status soulx-${state}`} role="status">
+              {STATUS[state]}
+            </span>
+          )}
+          {autoplayBlocked && !transitioning && (
             <button className="soulx-tap-to-hear" onClick={playVideo}>
               🔊 Tap to hear Santa
             </button>
@@ -248,7 +319,7 @@ export function SoulXSantaCall({
           )}
           {childCaption && <p className="soulx-child-caption">You said: {childCaption}</p>}
         </div>
-        {error && (
+        {error && !transitioning && (
           <div className="notice" role="alert">
             <p>{error}</p>
             {ended ? (
@@ -261,7 +332,7 @@ export function SoulXSantaCall({
             </button>
           </div>
         )}
-        {!live && state !== "connecting" && state !== "ended" && !error && (
+        {!live && state !== "connecting" && state !== "ended" && !error && !transitioning && (
           <>
             <button className="soulx-start" onClick={() => void start()}>
               Start call with Santa

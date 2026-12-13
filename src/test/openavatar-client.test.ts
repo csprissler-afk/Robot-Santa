@@ -110,6 +110,91 @@ function played(d: ConversationDirector, key: string) {
 }
 
 describe("conversation director", () => {
+  it("waits a 1200 ms jitter grace after Santa's last words before handing off", () => {
+    expect(PLAYBACK_GRACE_MS).toBe(1200);
+    const { d, events } = director(30);
+    d.handleAvatar("Goodbye, my friend!", true, {
+      done: true,
+      readyForWorkshop: false,
+      speak: true,
+    });
+    d.handlePlayback("stream_begin", "pb_bye");
+    d.handlePlayback("stream_end", "pb_bye");
+    vi.advanceTimersByTime(PLAYBACK_GRACE_MS - 1);
+    expect(events.onHandoff).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(events.onHandoff).toHaveBeenCalledTimes(1);
+  });
+  it("keeps the full grace when STREAM_END lands just before the safety deadline", () => {
+    const { d, events } = director(30);
+    // 19 chars -> 4000 ms safety timer.
+    d.handleAvatar("Goodbye, my friend!", true, {
+      done: true,
+      readyForWorkshop: false,
+      speak: true,
+    });
+    d.handlePlayback("stream_begin", "pb_bye");
+    vi.advanceTimersByTime(3500);
+    d.handlePlayback("stream_end", "pb_bye");
+    vi.advanceTimersByTime(500); // t=4000: the old safety deadline
+    expect(events.onHandoff).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(PLAYBACK_GRACE_MS - 500 - 1); // t=4699
+    expect(events.onHandoff).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1); // t=4700
+    expect(events.onHandoff).toHaveBeenCalledTimes(1);
+  });
+  it("a late duplicate silent final does not cut off the spoken closing", () => {
+    const { d, sent, events } = director(2);
+    const closing = { done: true, readyForWorkshop: false, speak: true };
+    d.handleAvatar("Goodbye, my friend!", true, closing, "increment", "c1");
+    d.handlePlayback("stream_begin", "pb_bye");
+    vi.advanceTimersByTime(1000);
+    // Late child speech -> Worker short-circuits with an empty, silent, final reply.
+    d.handleAvatar(
+      "",
+      true,
+      { done: true, readyForWorkshop: true, speak: false },
+      "increment",
+      "c2",
+    );
+    vi.advanceTimersByTime(2500); // well past SILENT_REPLY_MS
+    expect(events.onHandoff).not.toHaveBeenCalled();
+    d.handlePlayback("stream_end", "pb_bye");
+    vi.advanceTimersByTime(PLAYBACK_GRACE_MS - 1);
+    // Also a duplicate during the grace must not shorten it.
+    d.handleAvatar(
+      "",
+      true,
+      { done: true, readyForWorkshop: false, speak: false },
+      "increment",
+      "c3",
+    );
+    expect(events.onHandoff).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(events.onHandoff).toHaveBeenCalledTimes(1);
+    expect(events.onHandoff).toHaveBeenCalledWith({ ...closing, readyForWorkshop: true });
+    expect(sent.filter((m) => m === CONTINUE_MARKER)).toEqual([]);
+  });
+  it("never sends a continue marker once a closing is pending, and ignores later workshop requests", () => {
+    const { d, sent, events } = director(2);
+    d.start();
+    vi.advanceTimersByTime(8000); // greeting safety -> listening, silence timer armed
+    d.handleHuman("I want a kite", true);
+    d.conclude(); // server: visit over while Santa is thinking
+    vi.advanceTimersByTime(1000);
+    d.requestWorkshop();
+    vi.advanceTimersByTime(60000);
+    expect(sent.filter((m) => m === CONTINUE_MARKER)).toEqual([]);
+    expect(events.onHandoff).toHaveBeenCalledTimes(1);
+  });
+  it("does not re-prompt Santa after a final caption-only closing", () => {
+    const { d, sent, events } = director(2);
+    d.requestWorkshop();
+    d.handleAvatar("Off we go!", true, { done: true, readyForWorkshop: false, speak: false });
+    vi.advanceTimersByTime(60000);
+    expect(sent.filter((m) => m === CONTINUE_MARKER)).toEqual([]);
+    expect(events.onHandoff).toHaveBeenCalledTimes(1);
+  });
   it("filters synthetic markers out of child captions", () => {
     const { d, events } = director();
     d.handleHuman(GREETING_MARKER, true);
@@ -227,7 +312,8 @@ describe("conversation director", () => {
       "a2",
     );
     d.handlePlayback("stream_end", "pb_old");
-    vi.advanceTimersByTime(PLAYBACK_GRACE_MS * 3);
+    // Longer than one grace period, still inside the reply's safety window.
+    vi.advanceTimersByTime(PLAYBACK_GRACE_MS + 300);
     expect(events.onHandoff).not.toHaveBeenCalled();
     d.handlePlayback("stream_begin", "pb_closing");
     vi.advanceTimersByTime(2000);

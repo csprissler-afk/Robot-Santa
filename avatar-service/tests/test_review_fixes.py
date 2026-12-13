@@ -179,6 +179,29 @@ class TTSRaceTests(TTSFixture):
         self.assertEqual(self.audio_streamer().current_stream.identity.key,
                          self.audio_streamer().streams[-1].key)
 
+    def test_silent_or_empty_final_reply_never_interrupts_the_spoken_closing(self):
+        self.feed(self.a, "Goodbye, my friend!", last=True, metadata={"done": True, "speak": True})
+        self.assertTrue(wait_for(lambda: len(self.responses) == 1))
+        closing = self.context.active
+        streams_before = list(self.audio_streamer().streams)
+        c = oac_stubs.ChatStreamIdentity(oac_stubs.ChatDataType.AVATAR_TEXT, 1, 3)
+        # Duplicate terminal acks from late child speech: speak=false, and speak=true but empty.
+        self.feed(self.b, "", last=True, metadata={"done": True, "readyForWorkshop": True, "speak": False})
+        self.feed(c, "   ", last=True, metadata={"done": True, "speak": True})
+        self.assertFalse(self.responses[0].closed.is_set(), "closing synthesis must not be aborted")
+        self.assertIs(self.context.active, closing)
+        self.assertFalse(closing.cancel.is_set())
+        self.assertEqual(self.audio_streamer().streams, streams_before, "no new AVATAR_AUDIO stream")
+        self.assertEqual(len(self.responses), 1)
+        # Late data on the ignored keys stays ignored.
+        self.feed(self.b, "stray", last=True)
+        self.assertEqual(len(self.responses), 1)
+        self.responses[0].released.set()
+        self.assertTrue(wait_for(lambda: any(s["finish"] for s in self.submitted())))
+        finishes = [s for s in self.submitted() if s["finish"]]
+        self.assertEqual(len(finishes), 1)
+        self.assertGreater(len(self.submitted()), 1, "closing audio was emitted")
+
     def test_cancel_closes_a_blocked_read_immediately(self):
         self.feed(self.a, "a long reply", last=True)
         self.assertTrue(wait_for(lambda: len(self.responses) == 1))

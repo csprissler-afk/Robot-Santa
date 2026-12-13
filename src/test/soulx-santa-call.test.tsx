@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { SoulXSantaCall, type SoulXCall } from "../components/SoulXSantaCall";
+import { HANDOFF_FADE_MS, SoulXSantaCall, type SoulXCall } from "../components/SoulXSantaCall";
 import type { AvatarConnection, ConnectOptions } from "../lib/santa/openavatar-client";
 import { GREETING } from "../lib/santa/experience";
 
@@ -222,6 +222,11 @@ it("offers recovery when opening the workshop fails, and retries successfully", 
   await act(async () => {
     attempts[0]!.options.events.onHandoff?.({ done: true, readyForWorkshop: false, speak: true });
   });
+  // Santa fades out behind the curtain before the call is hung up.
+  expect(conn.disconnect).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(HANDOFF_FADE_MS);
+  });
   expect(conn.disconnect).toHaveBeenCalled();
   expect(screen.getByRole("alert").textContent).toMatch(/couldn’t open the workshop/);
   fireEvent.click(screen.getByText("Back to parent area"));
@@ -319,4 +324,150 @@ it("labels the interrupt control honestly for half-duplex turn taking", async ()
   });
   expect(screen.getByText("Stop Santa talking")).toBeDefined();
   expect(screen.getByText(/Santa listens when he finishes talking/)).toBeDefined();
+});
+
+async function liveCall(
+  props: { handoffDelayMs?: number } = {},
+  overrides: Partial<SoulXCall> = {},
+) {
+  const { connect, attempts } = deferredConnect();
+  const { call } = mockCall(overrides);
+  const view = render(<SoulXSantaCall call={call} connect={connect} {...props} />);
+  await act(async () => {
+    fireEvent.click(screen.getByText("Start call with Santa"));
+  });
+  const conn = fakeConnection();
+  await act(async () => {
+    attempts[0]!.resolve(conn);
+  });
+  const el = view.container.querySelector("video")!;
+  return { call, conn, attempts, view, el };
+}
+
+it("fades Santa out behind a warm curtain before opening the workshop", async () => {
+  const { call, conn, attempts, view, el } = await liveCall();
+  el.volume = 1;
+  await act(async () => {
+    attempts[0]!.options.events.onHandoff?.({ done: true, readyForWorkshop: true, speak: true });
+  });
+  // Stage (and Santa's video) stays mounted; controls and keyboard are hidden.
+  expect(view.container.querySelector(".soulx-stage.soulx-fading video")).not.toBeNull();
+  expect(screen.getByText("Heading to Santa’s workshop…")).toBeDefined();
+  expect(screen.queryByText("End call")).toBeNull();
+  expect(screen.queryByText("Send to Santa")).toBeNull();
+  expect(call.onTransition).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(HANDOFF_FADE_MS / 2);
+  });
+  expect(el.volume).toBeGreaterThan(0);
+  expect(el.volume).toBeLessThan(1);
+  expect(conn.disconnect).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(HANDOFF_FADE_MS / 2);
+  });
+  expect(el.volume).toBe(0);
+  expect(conn.disconnect).toHaveBeenCalledTimes(1);
+  expect(call.onTransition).toHaveBeenCalledTimes(1);
+  // While the workshop opens, the curtain (not a blank page) is still on screen.
+  expect(view.container.querySelector(".soulx-curtain")).not.toBeNull();
+});
+
+it("survives a read-only video volume (iOS) during the fade", async () => {
+  const { call, attempts, el } = await liveCall({ handoffDelayMs: 300 });
+  Object.defineProperty(el, "volume", {
+    configurable: true,
+    get: () => 1,
+    set: () => {
+      throw new Error("read-only");
+    },
+  });
+  await act(async () => {
+    attempts[0]!.options.events.onHandoff?.({ done: true, readyForWorkshop: false, speak: true });
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  expect(call.onTransition).toHaveBeenCalledTimes(1);
+});
+
+it("hands off without a fade when reduced motion is preferred", async () => {
+  vi.stubGlobal(
+    "matchMedia",
+    vi.fn((q: string) => ({ matches: q.includes("reduce"), media: q })),
+  );
+  try {
+    const { call, conn, attempts } = await liveCall();
+    await act(async () => {
+      attempts[0]!.options.events.onHandoff?.({ done: true, readyForWorkshop: true, speak: true });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(conn.disconnect).toHaveBeenCalled();
+    expect(call.onTransition).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps End call immediate (no fade) and never also triggers the transition", async () => {
+  const { call, conn } = await liveCall();
+  await act(async () => {
+    fireEvent.click(screen.getByText("End call"));
+  });
+  expect(conn.disconnect).toHaveBeenCalled();
+  expect(call.onEnd).toHaveBeenCalledTimes(1);
+  expect(screen.getByText("Heading to Santa’s workshop…")).toBeDefined();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(HANDOFF_FADE_MS * 2);
+  });
+  expect(call.onTransition).not.toHaveBeenCalled();
+});
+
+it("cancels a pending fade on unmount without opening the workshop", async () => {
+  const { call, attempts, view } = await liveCall();
+  await act(async () => {
+    attempts[0]!.options.events.onHandoff?.({ done: true, readyForWorkshop: true, speak: true });
+  });
+  view.unmount();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(HANDOFF_FADE_MS * 2);
+  });
+  expect(call.onTransition).not.toHaveBeenCalled();
+});
+
+it("mutes the microphone as soon as the fade starts", async () => {
+  const { conn, attempts } = await liveCall();
+  await act(async () => {
+    attempts[0]!.options.events.onHandoff?.({ done: true, readyForWorkshop: true, speak: true });
+  });
+  expect(conn.setMuted).toHaveBeenCalledWith(true);
+  expect(conn.disconnect).not.toHaveBeenCalled();
+});
+
+it("does not let a late connection error abort the workshop fade", async () => {
+  const { call, conn, attempts } = await liveCall();
+  await act(async () => {
+    attempts[0]!.options.events.onHandoff?.({ done: true, readyForWorkshop: true, speak: true });
+    await vi.advanceTimersByTimeAsync(HANDOFF_FADE_MS / 3);
+  });
+  await act(async () => {
+    attempts[0]!.options.events.onError?.("connection_lost");
+  });
+  expect(conn.disconnect).not.toHaveBeenCalled();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText("Heading to Santa’s workshop…")).toBeDefined();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(HANDOFF_FADE_MS);
+  });
+  expect(conn.disconnect).toHaveBeenCalledTimes(1);
+  expect(call.onTransition).toHaveBeenCalledTimes(1);
+});
+
+it("restores full video volume when a call starts", async () => {
+  const { connect } = deferredConnect();
+  const { call } = mockCall();
+  const view = render(<SoulXSantaCall call={call} connect={connect} />);
+  const el = view.container.querySelector("video")!;
+  el.volume = 0;
+  await act(async () => {
+    fireEvent.click(screen.getByText("Start call with Santa"));
+  });
+  expect(el.volume).toBe(1);
 });

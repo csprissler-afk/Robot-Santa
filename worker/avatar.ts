@@ -11,7 +11,7 @@
  * Nothing here logs child speech, setup notes, SDP bodies or secrets.
  */
 import { z } from "zod";
-import { CLOSING, GREETING } from "../src/lib/santa/experience";
+import { CLOSING, GREETING, WORKSHOP_TRANSITION } from "../src/lib/santa/experience";
 import { configuration, mockMode } from "./config";
 import { equal, HttpError, rateLimit } from "./security";
 import { beginSession, getSession, reserveCost, tickSession, turn } from "./service";
@@ -347,6 +347,15 @@ const closingReply = (speak: boolean) => ({
 export async function bridgeTurn(env: Env, data: z.infer<typeof bridgeTurnSchema>) {
   const s = await getSession(env, data.sessionId);
   await rateLimit(env, `turn:${s.id}`, 30);
+  // Santa already said goodbye (or the workshop line): never start another turn, never re-voice.
+  if (s.last_reply === CLOSING || s.last_reply === WORKSHOP_TRANSITION)
+    return {
+      reply: "",
+      done: true,
+      readyForWorkshop: s.last_reply === WORKSHOP_TRANSITION,
+      speak: false,
+      remaining: 0,
+    };
   let result: Awaited<ReturnType<typeof turn>>;
   try {
     result = await turn(env, s, data.text, data.history, data.continuation);
@@ -368,10 +377,16 @@ export async function bridgeTurn(env: Env, data: z.infer<typeof bridgeTurnSchema
   // Revocation (delete, refund, parent end) can land while the model was answering.
   const current = await freshSession(env, s.id);
   if (!current || current.status !== "conversation") return closingReply(false);
-  const speak = await reserveVoice(env, s.id, `${s.id}:avatar-voice:${current.turn_count}`);
+  const closing = "closing" in result && result.closing === true;
+  // The closing line shares the conversation_ended key, so it is voiced at most once per visit.
+  const speak = await reserveVoice(
+    env,
+    s.id,
+    closing ? `${s.id}:avatar-voice:closing` : `${s.id}:avatar-voice:${current.turn_count}`,
+  );
   return {
     reply: result.text,
-    done: false,
+    done: closing,
     readyForWorkshop: Boolean(result.transitionToWorkshop),
     speak,
     remaining: await remainingSeconds(env, s.id),

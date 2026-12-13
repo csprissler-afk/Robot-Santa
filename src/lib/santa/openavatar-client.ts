@@ -20,7 +20,9 @@ export const CONTINUE_MARKER = "__santa_continue__";
 const MARKERS = new Set([GREETING_MARKER, CONTINUE_MARKER]);
 export const GREETING_DELAY_MS = 750; // past rtc_stream's 0.5 s stream_start_delay + clear_data()
 export const ICE_GATHER_TIMEOUT_MS = 4000;
-export const PLAYBACK_GRACE_MS = 400; // jitter buffer still playing after FlashHead STREAM_END
+// Jitter buffer still playing after FlashHead STREAM_END; generous so slow/rural links finish
+// Santa's last words before the workshop handoff begins.
+export const PLAYBACK_GRACE_MS = 1200;
 export const MAX_SILENT_CONTINUATIONS = 2;
 export const WORKSHOP_FALLBACK_MS = 20000;
 export const GREETING_RETRY_MS = 2500;
@@ -243,12 +245,20 @@ export class ConversationDirector {
     if (shown) this.events.onAvatarText?.(shown, final, meta);
     if (shown || final) this.setState("speaking");
     if (!final) return;
+    const silent = meta?.speak === false || !shown;
+    if (silent && this.pendingHandoff && (this.awaiting !== null || this.grace !== null)) {
+      // A duplicate terminal acknowledgment (late child speech after the closing) must not
+      // cut off the closing Santa is still speaking: keep waiting for its playback + grace.
+      if (meta?.readyForWorkshop && !this.pendingHandoff.readyForWorkshop)
+        this.pendingHandoff = { ...this.pendingHandoff, readyForWorkshop: true };
+      return;
+    }
     if (meta && (meta.readyForWorkshop || meta.done)) {
       this.pendingHandoff = meta;
       this.clear("workshopFallback");
     }
     this.clear("grace");
-    if (meta?.speak === false || !shown) {
+    if (silent) {
       // Caption-only reply: nothing to lip-sync, give the family a moment to read it.
       this.awaiting = null;
       this.armSafety(SILENT_REPLY_MS);
@@ -274,6 +284,8 @@ export class ConversationDirector {
     if (this.activePlayback === streamKey) this.activePlayback = null;
     // Ignore the end of any earlier utterance's playback (stale STREAM_END race).
     if (!this.awaiting || this.awaiting.key === null || this.awaiting.key !== streamKey) return;
+    // The reply has finished playing: the full grace replaces the safety deadline.
+    this.clear("safety");
     this.clear("grace");
     this.grace = this.timers.setTimeout(() => this.finishSpeech(), PLAYBACK_GRACE_MS);
   }
@@ -293,7 +305,7 @@ export class ConversationDirector {
       () => this.handoff({ done: false, readyForWorkshop: true, speak: false }),
       WORKSHOP_FALLBACK_MS,
     );
-    if (this.state === "listening") this.send(CONTINUE_MARKER);
+    if (this.state === "listening") this.sendContinue();
   }
 
   /**
@@ -328,20 +340,27 @@ export class ConversationDirector {
     }
     this.setState("listening");
     if (this.workshopRequested) {
-      this.send(CONTINUE_MARKER);
+      this.sendContinue();
       return;
     }
     this.armSilence();
   }
 
+  /** A closing/workshop reply is final: never prompt Santa for another line after it. */
+  private sendContinue() {
+    if (this.pendingHandoff || this.handedOff || this.stopped) return;
+    this.send(CONTINUE_MARKER);
+  }
+
   private armSilence() {
     this.clear("silence");
+    if (this.pendingHandoff || this.handedOff) return;
     if (this.silentContinuations >= MAX_SILENT_CONTINUATIONS || this.silenceSeconds <= 0) return;
     this.silence = this.timers.setTimeout(() => {
-      if (this.state !== "listening" || this.stopped) return;
+      if (this.state !== "listening" || this.stopped || this.pendingHandoff) return;
       this.silentContinuations += 1;
       this.setState("thinking");
-      this.send(CONTINUE_MARKER);
+      this.sendContinue();
     }, this.silenceSeconds * 1000);
   }
 

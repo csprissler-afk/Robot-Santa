@@ -144,6 +144,9 @@ class _SessionState:
     def __init__(self, history_limit: int):
         self.lock = threading.Lock()
         self.history = BoundedHistory(history_limit)
+        # Set once Santa has delivered his closing or workshop line: later (late ASR) child
+        # utterances must not reach the Worker or produce any new reply stream.
+        self.terminal = False
 
 
 class SantaBridge:
@@ -169,6 +172,14 @@ class SantaBridge:
             with self._sessions_lock:
                 self._sessions.pop(sid, None)
 
+    def is_terminal(self, session_id: Optional[str]) -> bool:
+        sid = normalize_session_id(session_id)
+        if sid is None:
+            return False
+        with self._sessions_lock:
+            state = self._sessions.get(sid)
+        return state is not None and state.terminal
+
     def respond(self, session_id: Optional[str], raw_text: Optional[str],
                 is_cancelled: Callable[[], bool] = lambda: False) -> Optional[BridgeReply]:
         """Return Santa's reply, or None when there is nothing to say. Never raises."""
@@ -178,7 +189,7 @@ class SantaBridge:
         stripped = (raw_text or "").strip()
         state = self._state(sid)
         with state.lock:
-            if is_cancelled():
+            if is_cancelled() or state.terminal:
                 return None
             try:
                 if stripped == GREETING_MARKER:
@@ -208,6 +219,8 @@ class SantaBridge:
                 speak=data.get("speak") is True,
             )
             if not is_cancelled():
+                if result.done or result.ready_for_workshop:
+                    state.terminal = True
                 if text:
                     state.history.add("user", text)
                 if reply:

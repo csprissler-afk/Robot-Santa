@@ -180,6 +180,8 @@ class HandlerTTSElevenLabs(HandlerBase):
         if inputs.type != ChatDataType.AVATAR_TEXT or inputs.stream_id is None:
             return
         key = inputs.stream_id.key
+        metadata = getattr(inputs.data, "metadata", None) or {}
+        text = inputs.data.get_main_data() if inputs.data is not None else None
         superseded = None
         with context.lock:
             streamer = context.data_submitter.get_streamer(ChatDataType.AVATAR_AUDIO)
@@ -191,6 +193,13 @@ class HandlerTTSElevenLabs(HandlerBase):
                     return  # data after the end of an already-final reply
             elif key in context.retired:
                 return  # late data for a superseded, cancelled or finished reply
+            elif inputs.is_last_data and (metadata.get("speak") is False
+                                          or not clean_tts_text(str(text or ""))):
+                # A whole reply with nothing to say (e.g. a duplicate terminal acknowledgment
+                # after late child speech): never supersede or abort what Santa is speaking,
+                # and open no audio stream for it.
+                context.retired.append(key)
+                return
             else:
                 superseded = reply
                 if superseded is not None:
@@ -204,10 +213,8 @@ class HandlerTTSElevenLabs(HandlerBase):
         if superseded is not None:
             abort_response(superseded.response)
 
-        metadata = getattr(inputs.data, "metadata", None) or {}
         if metadata.get("speak") is False:
             reply.speak = False
-        text = inputs.data.get_main_data() if inputs.data is not None else None
         if text:
             reply.text += str(text)
         if not inputs.is_last_data:

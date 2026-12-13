@@ -229,16 +229,63 @@ class HandlerTests(unittest.TestCase):
     def test_cancel_during_worker_call_suppresses_output(self):
         handler, context = self.handler, self.context
 
+        human_key = self.human.stream_key_str
+
         def cancelling_opener(request, timeout):
-            for key in list(context.active_stream_keys):
-                stream = mock.Mock()
-                stream.stream_key_str = key
-                handler.on_signal(context, oac_stubs.ChatSignal(type=oac_stubs.ChatSignalType.STREAM_CANCEL,
-                                                                related_stream=stream))
+            stream = mock.Mock()
+            stream.stream_key_str = "some-other-stream"
+            handler.on_signal(context, oac_stubs.ChatSignal(type=oac_stubs.ChatSignalType.STREAM_CANCEL,
+                                                            related_stream=stream))
+            self.assertEqual(len(context.pending), 1, "unrelated cancel must not drop the reply")
+            stream.stream_key_str = human_key
+            handler.on_signal(context, oac_stubs.ChatSignal(type=oac_stubs.ChatSignalType.STREAM_CANCEL,
+                                                            related_stream=stream))
             return FakeResponse({"reply": "late", "speak": True})
 
         self.handler.bridge.client._opener = cancelling_opener
         self.assertEqual(self.send("hello"), [])
+        self.assertEqual(self.avatar_streamer().streams, [], "no stray empty AVATAR_TEXT stream")
+        self.assertEqual(context.pending, {})
+
+    def avatar_streamer(self):
+        return self.context.data_submitter.get_streamer(oac_stubs.ChatDataType.AVATAR_TEXT)
+
+    def test_no_avatar_text_stream_is_opened_before_the_worker_answers(self):
+        seen = []
+
+        def opener(request, timeout):
+            seen.append(list(self.avatar_streamer().streams))
+            return FakeResponse({"reply": "Ho ho!", "speak": True})
+
+        self.handler.bridge.client._opener = opener
+        emitted = self.send("hello")
+        self.assertEqual(seen, [[]])
+        self.assertEqual(len(emitted), 2)
+
+    def test_late_speech_after_the_closing_never_reaches_the_worker_or_opens_a_stream(self):
+        for terminal in ({"done": True}, {"readyForWorkshop": True}):
+            with self.subTest(terminal=terminal):
+                self.setUp()
+                self.opener.responses.append(FakeResponse({"reply": "Goodbye!", "speak": True, **terminal}))
+                self.assertEqual(len(self.send("bye santa")), 2)
+                self.assertTrue(self.handler.bridge.is_terminal(SID))
+                streams = list(self.avatar_streamer().streams)
+                self.send("wait one more thing")  # late ASR while the closing is still playing
+                self.send(core.CONTINUE_MARKER)
+                self.assertEqual(len(self.opener.requests), 1, "no Worker call after the closing")
+                self.assertEqual(len(self.avatar_streamer().emitted), 2)
+                self.assertEqual(self.avatar_streamer().streams, streams, "no new AVATAR_TEXT stream")
+
+    def test_cancelled_closing_is_not_terminal(self):
+        handler, context = self.handler, self.context
+
+        def opener(request, timeout):
+            handler.on_signal(context, oac_stubs.ChatSignal(type=oac_stubs.ChatSignalType.INTERRUPT))
+            return FakeResponse({"reply": "Goodbye!", "done": True, "speak": True})
+
+        self.handler.bridge.client._opener = opener
+        self.assertEqual(self.send("bye"), [])
+        self.assertFalse(self.handler.bridge.is_terminal(SID))
 
     def test_empty_utterance_closes_stream_without_text(self):
         emitted = self.send("<|en|>")

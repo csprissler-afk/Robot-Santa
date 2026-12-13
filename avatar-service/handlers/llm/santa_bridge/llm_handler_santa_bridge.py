@@ -5,6 +5,8 @@ Pattern mirrors upstream `llm_handler_openai_compatible.py`:
   HUMAN_TEXT in  ->  AVATAR_TEXT out (cancelable stream, STREAM_CANCEL aware).
 
 Output per reply:
+  0. no AVATAR_TEXT stream is opened until the Worker has answered (and none at all for late
+     speech after Santa's closing, so it can never supersede the closing being spoken);
   1. one non-final AVATAR_TEXT bundle carrying the full reply (stream_meta `speak`), then
   2. one empty final bundle (finish_stream=True) carrying `done`, `readyForWorkshop`, `speak`
      via DataBundle.add_meta, which ClientHandlerRtc forwards in EchoAvatarText.metadata.
@@ -14,7 +16,7 @@ Nothing here logs child speech, replies or secrets.
 """
 import os
 import sys
-from typing import Dict, Optional, Set, cast
+from typing import Dict, Optional, cast
 
 from loguru import logger
 from pydantic import BaseModel, Field
@@ -48,7 +50,10 @@ class SantaBridgeContext(HandlerContext):
     def __init__(self, session_id: str):
         super().__init__(session_id)
         self.input_texts = ""
-        self.active_stream_keys: Set[str] = set()
+        # Replies still waiting on the Worker: token -> key of the HUMAN_TEXT stream they answer.
+        # No AVATAR_TEXT stream exists until a reply is in hand, so cancellation is tracked here.
+        self.pending: Dict[int, Optional[str]] = {}
+        self.next_token = 0
 
 
 class HandlerSantaBridgeLLM(HandlerBase):
@@ -102,27 +107,30 @@ class HandlerSantaBridgeLLM(HandlerBase):
             return
         chat_text, context.input_texts = context.input_texts, ""
 
-        output_definition = output_definitions.get(ChatDataType.AVATAR_TEXT).definition
-        streamer = context.data_submitter.get_streamer(ChatDataType.AVATAR_TEXT)
-        current = streamer.current_stream
-        stream_key = current.identity.stream_key_str if current is not None else None
-        if stream_key is None:
-            sources = [inputs.stream_id] if inputs.stream_id is not None else []
-            stream = streamer.new_stream(sources=sources, name="santa_bridge",
-                                         config=ChatStreamConfig(cancelable=True))
-            stream_key = stream.stream_key_str
-        context.active_stream_keys.add(stream_key)
-
-        reply = self.bridge.respond(
-            context.session_id, chat_text,
-            is_cancelled=lambda: stream_key not in context.active_stream_keys,
-        )
-        if stream_key not in context.active_stream_keys:
-            return  # Interrupted while the Worker was answering: say nothing.
-        context.active_stream_keys.discard(stream_key)
+        context.next_token += 1
+        token = context.next_token
+        context.pending[token] = (inputs.stream_id.stream_key_str
+                                  if inputs.stream_id is not None else None)
+        try:
+            reply = self.bridge.respond(
+                context.session_id, chat_text,
+                is_cancelled=lambda: token not in context.pending,
+            )
+            if token not in context.pending:
+                return  # Interrupted while the Worker was answering: say nothing.
+        finally:
+            context.pending.pop(token, None)
+        if reply is None and self.bridge.is_terminal(context.session_id):
+            return  # Late speech after Santa's closing: no reply stream at all.
 
         meta = (reply.metadata() if reply is not None
                 else {"done": False, "readyForWorkshop": False, "speak": False})
+        output_definition = output_definitions.get(ChatDataType.AVATAR_TEXT).definition
+        streamer = context.data_submitter.get_streamer(ChatDataType.AVATAR_TEXT)
+        if streamer.current_stream is None:
+            sources = [inputs.stream_id] if inputs.stream_id is not None else []
+            streamer.new_stream(sources=sources, name="santa_bridge",
+                                config=ChatStreamConfig(cancelable=True))
         if reply is not None and reply.text:
             body = DataBundle(output_definition)
             body.set_main_data(reply.text)
@@ -136,12 +144,14 @@ class HandlerSantaBridgeLLM(HandlerBase):
     def on_signal(self, context: HandlerContext, signal: ChatSignal):
         context = cast(SantaBridgeContext, context)
         if signal.type == ChatSignalType.INTERRUPT:
-            context.active_stream_keys.clear()
+            context.pending.clear()
             return
         if signal.type == ChatSignalType.STREAM_CANCEL and signal.related_stream:
             key = signal.related_stream.stream_key_str
             if key is not None:
-                context.active_stream_keys.discard(key)
+                for token, source in list(context.pending.items()):
+                    if source == key:
+                        context.pending.pop(token, None)
 
     def destroy_context(self, context: HandlerContext):
         if self.bridge is not None:

@@ -310,6 +310,8 @@ export async function turn(
     return {
       text: answer,
       mode: mockMode(env) ? "storybook" : "ai",
+      // The closing line is final: bridges must not ask for another turn after it.
+      ...(!readyForWorkshop && answer === CLOSING ? { closing: true as const } : {}),
       ...(readyForWorkshop
         ? {
             transitionToWorkshop: true,
