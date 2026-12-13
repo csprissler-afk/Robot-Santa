@@ -47,8 +47,10 @@ import {
   requireAvatarBridge,
 } from "./avatar";
 import type { Env, Job, Purchase, Session } from "./types";
-import { contribution } from "../src/lib/santa/experience";
+import { contribution, workshopScene } from "../src/lib/santa/experience";
 
+// The parent UI no longer collects child details; the fields stay optional (defaulting to
+// empty) so older clients and stored sessions keep working without a migration.
 const setupSchema = z.object({
   name: z.string().trim().max(40).default(""),
   age: z.enum(["", "3–5", "6–8", "9–12"]).default(""),
@@ -56,6 +58,7 @@ const setupSchema = z.object({
   notes: z.string().trim().max(350).default(""),
   language: z.literal("en").default("en"),
 });
+const EMPTY_SETUP = { name: "", age: "", approvedGift: "", notes: "", language: "en" } as const;
 const response = (data: unknown, status = 200, headers: Record<string, string> = {}) =>
   Response.json(data, {
     status,
@@ -538,7 +541,7 @@ async function route(request: Request, env: Env): Promise<Response> {
   }
   if (path === "/api/sessions" && request.method === "POST") {
     const data = z
-      .object({ requestId: z.string().min(16).max(100), setup: setupSchema })
+      .object({ requestId: z.string().min(16).max(100), setup: setupSchema.default(EMPTY_SETUP) })
       .parse(await body(request));
     return response(await reserveSession(env, purchase.id, data.requestId, data.setup, config));
   }
@@ -571,6 +574,7 @@ async function route(request: Request, env: Env): Promise<Response> {
         startedAt: state.session.started_at,
         duration: state.effectiveDuration,
         silence: s.silence,
+        scene: workshopScene(s.id),
         remaining: state.phase.remaining,
         mediaState: job?.state ?? "waiting",
         readyForWorkshop: Boolean(

@@ -42,9 +42,10 @@ export function PolicyPage({ kind }: { kind: PolicyKind }) {
           <>
             <h2>Information used for a visit</h2>
             <p>
-              We use a parent's email for purchase access, recovery and keepsake delivery. A child's
-              nickname, age range, gift preference and notes are optional. Please avoid addresses,
-              school names or sensitive personal details.
+              We use a parent's email for purchase access, recovery and keepsake delivery. No child
+              profile details are collected: we never ask for a child's name, age, gift list or
+              notes. Santa does not ask for personal information, and children should not share
+              addresses, school names or other sensitive details during the call.
             </p>
             <h2>Conversation and providers</h2>
             <p>
@@ -57,22 +58,24 @@ export function PolicyPage({ kind }: { kind: PolicyKind }) {
               parent can stop him mid-sentence with the “Stop Santa talking” button.
             </p>
             <p>
-              The recognized words and optional parent context are sent to the configured AI
-              provider, and Santa's reply is sent to the voice provider to create his voice. The app
-              does not keep full conversation transcripts; it briefly retains the latest reply so
-              the conversation can continue. Audio-retention opt-in is not available.
+              The recognized words are sent to the configured AI provider, and Santa's reply is sent
+              to the voice provider to create his voice. The app does not keep full conversation
+              transcripts; it briefly retains the latest reply so the conversation can continue.
+              Audio-retention opt-in is not available.
             </p>
             <p>
-              A short gift description goes to the image and video providers. Payment processing,
-              transactional email and hosting also use external providers. The final provider list,
-              processing locations and provider retention terms will be published before launch.
+              A short description of the wish Santa hears in the conversation (or a wrapped
+              surprise) goes to the image and video providers. Payment processing, transactional
+              email and hosting also use external providers. The final provider list, processing
+              locations and provider retention terms will be published before launch.
             </p>
             <h2>Keepsakes and deletion</h2>
             <p>
               The current test setting retains keepsakes for {settings.retentionDays} days. Private
               download links expire sooner; recover access using the checkout email. You can delete
-              child details and media from the parent area. Technical credit, payment and delivery
-              records are kept separately; their final retention policy is awaiting review.
+              a visit's conversation data and media from the parent area. Technical credit, payment
+              and delivery records are kept separately; their final retention policy is awaiting
+              review.
             </p>
             <h2>Cookies and parent choices</h2>
             <p>
@@ -92,11 +95,11 @@ export function PolicyPage({ kind }: { kind: PolicyKind }) {
             </p>
             <h2>What each visit includes</h2>
             <p>
-              One credit provides up to three minutes of interactive conversation, a five-second
-              workshop video and a still image, with private keepsake delivery to the parent. Media
-              preparation and playback are outside the conversation allowance. A family pack
-              contains six independent visits, which may be used separately. Unused credits
-              currently have no expiry policy.
+              One credit provides up to three minutes of interactive conversation, an eight-second
+              North Pole video (Santa's workshop or his sleigh) with music and a still image, with
+              private keepsake delivery to the parent. Media preparation and playback are outside
+              the conversation allowance. A family pack contains six independent visits, which may
+              be used separately. Unused credits currently have no expiry policy.
             </p>
             <p>
               During private testing, a failed Runway task may show a generic clip clearly labeled
@@ -112,9 +115,10 @@ export function PolicyPage({ kind }: { kind: PolicyKind }) {
             </p>
             <h2>Gift expectations</h2>
             <p>
-              Seeing elves prepare a gift may make a child expect it on Christmas morning. Choose an
-              approved gift only if you are comfortable with that expectation. If no gift is chosen,
-              the scene uses a wrapped surprise without revealing its contents.
+              Seeing elves prepare a gift may make a child expect it on Christmas morning. The scene
+              shows the wish your child shares with Santa during the call; stay nearby and only
+              continue if you are comfortable with that expectation. If no clear, suitable wish is
+              heard, the scene uses a wrapped surprise without revealing its contents.
             </p>
             <h2>Using the service</h2>
             <p>

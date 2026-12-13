@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SoulXSantaCall, type SoulXCall } from "./SoulXSantaCall";
-import type { ParentSetup } from "@/lib/santa/experience";
+import type { WorkshopScene } from "@/lib/santa/experience";
 import santaImage from "@/assets/santa.webp.asset.json";
 import "@/commercial.css";
 
@@ -29,6 +29,7 @@ type State = {
   emailState: string;
   creditRestored?: boolean;
   unreviewedAdultVideo?: boolean;
+  scene?: WorkshopScene;
 };
 type Settings = {
   mode: string;
@@ -42,6 +43,22 @@ type Settings = {
   stagingFreeTest?: boolean;
   stagingQuickTest?: boolean;
 };
+/** The parent UI collects no child details: every visit starts from an empty setup. */
+export const startVisit = () =>
+  api("/sessions", { requestId: crypto.randomUUID(), setup: {} }) as Promise<{ id: string }>;
+export const MOCK_FILM_MS = 8000;
+export const musicFor = (scene?: WorkshopScene) =>
+  scene === "sleigh" ? "/santa-scene/sleigh-music.mp3" : "/santa-scene/workshop-music.mp3";
+/** Media calls can throw synchronously (jsdom, old Safari) or reject (autoplay policy). */
+function safely(fn: () => unknown) {
+  try {
+    const result = fn();
+    if (result && typeof (result as Promise<void>).catch === "function")
+      (result as Promise<void>).catch(() => undefined);
+  } catch {
+    /* ignore: music is a nicety, never a failure */
+  }
+}
 const money = (cents: number) =>
   new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" }).format(cents / 100);
 
@@ -79,12 +96,173 @@ export function Workshop({
 }) {
   const [stage, setStage] = useState<"waiting" | "video" | "image" | "farewell">("waiting");
   const [playError, setPlayError] = useState(false);
+  const [musicMuted, setMusicMuted] = useState(false);
+  // The browser refused to start the soundtrack without a tap (autoplay policy).
+  const [musicBlocked, setMusicBlocked] = useState(false);
+  const film = useRef<HTMLVideoElement | null>(null);
+  const music = useRef<HTMLAudioElement | null>(null);
+  const musicMutedRef = useRef(musicMuted);
+  musicMutedRef.current = musicMuted;
+
+  // Browser-side soundtrack that follows the workshop film (the generated video is silent).
+  const applyMuted = (audio: HTMLAudioElement) =>
+    safely(() => {
+      audio.muted = musicMutedRef.current || Boolean(film.current?.muted);
+    });
+  const resync = (audio: HTMLAudioElement) =>
+    safely(() => {
+      const video = film.current;
+      if (!video || !Number.isFinite(video.currentTime)) return;
+      const end = Number.isFinite(audio.duration) ? audio.duration : Infinity;
+      audio.currentTime = Math.max(0, Math.min(video.currentTime, end));
+    });
+  const pauseMusic = (reset = false) => {
+    const audio = music.current;
+    if (!audio) return;
+    safely(() => audio.pause());
+    if (reset)
+      safely(() => {
+        audio.currentTime = 0;
+      });
+  };
+  /** Starts the soundtrack. Called from a click handler it carries that user gesture. */
+  const startMusic = () => {
+    const audio = music.current;
+    if (!audio || musicMutedRef.current) return;
+    applyMuted(audio);
+    let pending: Promise<void> | undefined;
+    try {
+      pending = audio.play();
+    } catch {
+      return; // e.g. jsdom: nothing to recover
+    }
+    pending
+      ?.then(() => setMusicBlocked(false))
+      .catch((e: unknown) => {
+        // AbortError: a newer play()/pause() replaced this one, not an autoplay refusal.
+        if ((e as { name?: string })?.name === "AbortError") return;
+        if (!musicMutedRef.current) setMusicBlocked(true);
+      });
+  };
+  // True while the live film is stalled waiting for data (between waiting and playing).
+  const buffering = useRef(false);
+  /**
+   * User-gesture recovery (Play music / Unmute music): start the soundtrack only where the
+   * film actually is. A paused, ended, buffering or failed film keeps the music paused;
+   * onPlaying then syncs and starts it when the film moves again.
+   */
+  const resumeMusicFromGesture = () => {
+    const audio = music.current;
+    if (!audio || stage !== "video" || playError) return;
+    if (state.mock) {
+      startMusic();
+      return;
+    }
+    const video = film.current;
+    if (!video) return;
+    resync(audio);
+    if (video.paused || video.ended || buffering.current) {
+      safely(() => audio.pause());
+      setMusicBlocked(false);
+      return;
+    }
+    startMusic();
+  };
+  const toggleMusic = () => {
+    const next = !musicMutedRef.current;
+    musicMutedRef.current = next;
+    setMusicMuted(next);
+    const audio = music.current;
+    if (!audio) return;
+    applyMuted(audio);
+    if (next) {
+      setMusicBlocked(false);
+      return;
+    }
+    // Unmuting is a user gesture: start a previously blocked or skipped soundtrack now.
+    resumeMusicFromGesture();
+  };
+  const onFilm = {
+    onPlay: () => {
+      const audio = music.current;
+      if (!audio) return;
+      resync(audio);
+      startMusic();
+    },
+    onPlaying: () => {
+      buffering.current = false;
+      // Also fires after buffering: pick the music up where the film is.
+      const audio = music.current;
+      if (!audio) return;
+      resync(audio);
+      applyMuted(audio);
+      startMusic();
+    },
+    onWaiting: () => {
+      buffering.current = true;
+      pauseMusic();
+    },
+    onPause: () => {
+      buffering.current = false;
+      pauseMusic();
+    },
+    onSeeked: () => {
+      if (music.current) resync(music.current);
+    },
+    onVolumeChange: () => {
+      const audio = music.current;
+      const video = film.current;
+      if (!audio || !video) return;
+      safely(() => {
+        audio.volume = video.volume;
+      });
+      applyMuted(audio);
+    },
+    onEnded: () => {
+      buffering.current = false;
+      pauseMusic(true);
+      setMusicBlocked(false);
+      setStage("image");
+    },
+    onError: () => {
+      buffering.current = false;
+      pauseMusic();
+      setMusicBlocked(false);
+      setPlayError(true);
+    },
+  };
+  useEffect(() => {
+    if (stage !== "video") return undefined;
+    const audio = music.current;
+    // The mock film has no <video>: let the music play gently on its own.
+    if (audio && state.mock) {
+      safely(() => {
+        audio.volume = 0.6;
+      });
+      startMusic();
+    }
+    return () => {
+      buffering.current = false;
+      if (!audio) return;
+      safely(() => audio.pause());
+      safely(() => {
+        audio.currentTime = 0;
+      });
+      setMusicBlocked(false);
+    };
+    // startMusic reads refs only; re-running on its identity would restart the music.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stage, state.mock]);
+  // Every (re)mounted <audio> — first play, retry, stage change — gets the parent's choice.
+  useEffect(() => {
+    if (music.current) applyMuted(music.current);
+  }, [musicMuted, stage, playError]);
   useEffect(() => {
     if (state.mediaState === "ready") setStage("video");
   }, [state.mediaState]);
   useEffect(() => {
     if (stage === "video" && state.mock) {
-      const timer = setTimeout(() => setStage("image"), 5000);
+      const timer = setTimeout(() => setStage("image"), MOCK_FILM_MS);
       return () => clearTimeout(timer);
     }
     return undefined;
@@ -125,11 +303,28 @@ export function Workshop({
                 <p>You can close this page. Your keepsakes will be emailed when ready.</p>
               </div>
             )}
+            {stage === "video" && (
+              <audio
+                ref={music}
+                className="workshop-music"
+                src={musicFor(state.scene)}
+                muted={musicMuted}
+                preload="auto"
+                aria-hidden="true"
+                data-scene={state.scene ?? "workshop"}
+              />
+            )}
             {stage === "video" &&
               (state.mock ? (
-                <div className="demo-film" aria-label="Five-second demo workshop animation">
+                <div className="demo-film" aria-label="Eight-second demo workshop animation">
                   <div className="gift-box">🎁</div>
                   <p>Demo animation · generated video is not enabled</p>
+                  <MusicToggle
+                    muted={musicMuted}
+                    blocked={musicBlocked}
+                    onToggle={toggleMusic}
+                    onPlay={resumeMusicFromGesture}
+                  />
                 </div>
               ) : (
                 <>
@@ -140,13 +335,19 @@ export function Workshop({
                     </p>
                   )}
                   <video
+                    ref={film}
                     controls
                     autoPlay
                     playsInline
                     poster={state.image ?? undefined}
                     src={state.video!}
-                    onEnded={() => setStage("image")}
-                    onError={() => setPlayError(true)}
+                    {...onFilm}
+                  />
+                  <MusicToggle
+                    muted={musicMuted}
+                    blocked={musicBlocked}
+                    onToggle={toggleMusic}
+                    onPlay={resumeMusicFromGesture}
                   />
                   {playError && (
                     <p>
@@ -202,6 +403,31 @@ export function Workshop({
   );
 }
 
+function MusicToggle({
+  muted,
+  blocked,
+  onToggle,
+  onPlay,
+}: {
+  muted: boolean;
+  blocked: boolean;
+  onToggle: () => void;
+  onPlay: () => void;
+}) {
+  return (
+    <p className="music-controls">
+      {blocked && !muted && (
+        <button type="button" className="music-play" onClick={onPlay}>
+          Play music
+        </button>
+      )}{" "}
+      <button type="button" className="subtle music-toggle" aria-pressed={muted} onClick={onToggle}>
+        {muted ? "Unmute music" : "Mute music"}
+      </button>
+    </p>
+  );
+}
+
 export function CommercialSanta() {
   const [config, setConfig] = useState<Settings | null>(null),
     [parent, setParent] = useState<Parent | null>(null);
@@ -216,14 +442,6 @@ export function CommercialSanta() {
   const [busy, setBusy] = useState(false),
     [message, setMessage] = useState(""),
     [admin, setAdmin] = useState(false);
-  const [setup, setSetup] = useState<ParentSetup>({
-    name: "",
-    age: "",
-    approvedGift: "",
-    notes: "",
-    language: "en",
-  });
-  const [quick, setQuick] = useState({ name: "", approvedGift: "" });
   const refreshParent = async () => {
     try {
       setParent(await api("/parent"));
@@ -382,40 +600,20 @@ export function CommercialSanta() {
               Skips checkout, verification and email so invited adults can try a live Santa call in
               one click. Not for children: media moderation may be bypassed on staging.
             </p>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
+            <button
+              disabled={busy}
+              onClick={() =>
                 void task(async () => {
-                  const result = (await api("/staging/quick-test", {
-                    name: quick.name,
-                    approvedGift: quick.approvedGift,
-                  })) as { session: { id: string } };
-                  setQuick({ name: "", approvedGift: "" });
+                  const result = (await api("/staging/quick-test", {})) as {
+                    session: { id: string };
+                  };
                   await refreshParent();
                   await loadVisit(result.session.id);
-                });
-              }}
+                })
+              }
             >
-              <div className="setup-grid">
-                <label>
-                  Name (optional)
-                  <input
-                    maxLength={40}
-                    value={quick.name}
-                    onChange={(e) => setQuick({ ...quick, name: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Gift (optional)
-                  <input
-                    maxLength={120}
-                    value={quick.approvedGift}
-                    onChange={(e) => setQuick({ ...quick, approvedGift: e.target.value })}
-                  />
-                </label>
-              </div>
-              <button disabled={busy}>Quick Test Call with Santa</button>
-            </form>
+              Quick Test Call with Santa
+            </button>
           </section>
         )}
         <section className="parent-hero">
@@ -427,8 +625,8 @@ export function CommercialSanta() {
               with Santa.
             </h1>
             <p>
-              Three minutes of gentle conversation, a five-second peek into the elves’ workshop, and
-              a photograph to keep.
+              Three minutes of gentle conversation, an eight-second peek into Santa’s North Pole
+              magic, and a photograph to keep.
             </p>
             <p className="parent-note">
               An AI-generated entertainment experience, enjoyed with a parent nearby. English is
@@ -485,70 +683,23 @@ export function CommercialSanta() {
                 </button>
               </div>
             ))}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
+            <p className="parent-note">
+              During the live video call, your child’s microphone sound streams over an encrypted
+              WebRTC connection to Santa’s avatar server for real-time speech recognition and
+              lip-synced replies. Audio is never recorded, stored or retained, and typing is always
+              available instead of speaking.
+            </p>
+            <button
+              disabled={busy || parent.remaining === 0}
+              onClick={() =>
                 void task(async () => {
-                  const session = await api("/sessions", { requestId: crypto.randomUUID(), setup });
-                  setSetup({ name: "", age: "", approvedGift: "", notes: "", language: "en" });
+                  const session = await startVisit();
                   await loadVisit(session.id);
-                });
-              }}
+                })
+              }
             >
-              <h3>Make the next visit their own</h3>
-              <p>
-                All child details are optional and used just for this visit. Avoid addresses, school
-                names or sensitive details.
-              </p>
-              <p className="parent-note">
-                During the live video call, your child’s microphone sound streams over an encrypted
-                WebRTC connection to Santa’s avatar server for real-time speech recognition and
-                lip-synced replies. Audio is never recorded, stored or retained, and typing is
-                always available instead of speaking.
-              </p>
-              <div className="setup-grid">
-                <label>
-                  First name or nickname
-                  <input
-                    maxLength={40}
-                    value={setup.name}
-                    onChange={(e) => setSetup({ ...setup, name: e.target.value })}
-                  />
-                </label>
-                <label>
-                  Age range
-                  <select
-                    value={setup.age}
-                    onChange={(e) => setSetup({ ...setup, age: e.target.value })}
-                  >
-                    <option value="">Prefer not to say</option>
-                    {["3–5", "6–8", "9–12"].map((v) => (
-                      <option key={v}>{v}</option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              <label>
-                Parent-approved gift
-                <input
-                  maxLength={120}
-                  value={setup.approvedGift}
-                  onChange={(e) => setSetup({ ...setup, approvedGift: e.target.value })}
-                  placeholder="Optional — takes precedence over conversation wishes"
-                />
-              </label>
-              <label>
-                A little information for Santa
-                <textarea
-                  maxLength={350}
-                  value={setup.notes}
-                  onChange={(e) => setSetup({ ...setup, notes: e.target.value })}
-                />
-              </label>
-              <button disabled={busy || parent.remaining === 0} type="submit">
-                Prepare a Santa visit
-              </button>
-            </form>
+              Start a call with Santa
+            </button>
           </section>
         ) : (
           <>
@@ -603,8 +754,18 @@ export function CommercialSanta() {
                     consent,
                     turnstile: verification,
                   });
-                  if (result.mock) await refreshParent();
-                  else window.location.assign(result.url);
+                  if (!result.mock) {
+                    window.location.assign(result.url);
+                    return;
+                  }
+                  // Demo / private staging: no payment step, so go straight to Santa.
+                  try {
+                    const session = await startVisit();
+                    await refreshParent();
+                    await loadVisit(session.id);
+                  } catch {
+                    await refreshParent();
+                  }
                 });
               }}
             >
@@ -645,13 +806,14 @@ export function CommercialSanta() {
                 />
                 I am the parent or authorized guardian, will supervise this AI entertainment
                 experience, and consent to processing this child’s live microphone audio (streamed,
-                never recorded), conversation and optional details to provide it.
+                never recorded) and conversation to provide it. No child profile details are
+                collected.
               </label>
               <p className="parent-note">
                 During the live call, microphone sound streams over encrypted WebRTC to Santa’s
                 avatar server for real-time speech recognition; replies are processed by AI and
                 voice providers. Audio is never recorded or stored, and we do not keep full
-                transcripts. Optional notes are temporary; keepsakes are provisionally retained for{" "}
+                transcripts or child profile details. Keepsakes are provisionally retained for{" "}
                 {config.retentionDays} days and can be deleted from the parent area.
               </p>
               <Verification siteKey={config.turnstileSiteKey} onToken={setVerification} />

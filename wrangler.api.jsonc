@@ -13,6 +13,8 @@
     "PAYMENTS_ENABLED": "false",
     "LAUNCH_APPROVED": "false",
     "LIVE_TESTING": "false",
+    // Santa's conversation model (OpenAI-compatible AI_BASE_URL); admin conversationModel overrides it.
+    "AI_MODEL": "gpt-4.1-mini",
     // Adult-only staging shortcut (needs LIVE_TESTING + STAGING_FREE_TEST, payments and launch off).
     // Keep "false" outside staging; it is ignored whenever PAYMENTS_ENABLED or LAUNCH_APPROVED is "true".
     "STAGING_QUICK_TEST": "false",

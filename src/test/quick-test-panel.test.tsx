@@ -47,12 +47,14 @@ it("one click starts a live Santa call when the adult staging quick test is on",
   const fetcher = stubApi({ ...baseConfig, stagingQuickTest: true });
   render(<CommercialSanta />);
   expect(await screen.findByText("Adult Staging Quick Test")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Name (optional)"), { target: { value: "Sam" } });
-  fireEvent.change(screen.getByLabelText("Gift (optional)"), { target: { value: "a kite" } });
+  // No child details are collected: the panel is a single button.
+  expect(screen.queryByLabelText("Name (optional)")).toBeNull();
+  expect(screen.queryByLabelText("Gift (optional)")).toBeNull();
+  expect(document.querySelectorAll(".quick-test-panel input")).toHaveLength(0);
   fireEvent.click(screen.getByRole("button", { name: "Quick Test Call with Santa" }));
   expect(await screen.findByText(`Live call for ${SID}`)).toBeTruthy();
   const post = fetcher.mock.calls.find(([u]) => u === "/api/staging/quick-test");
-  expect(JSON.parse(post![1]!.body as string)).toEqual({ name: "Sam", approvedGift: "a kite" });
+  expect(JSON.parse(post![1]!.body as string)).toEqual({});
 });
 
 it("hides the quick test panel unless the server enables it", async () => {

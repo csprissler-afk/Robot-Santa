@@ -358,6 +358,41 @@
   background: #0a1f1a;
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
 }
+/* Santa is listening: a subtle warm golden halo invites the child to speak. */
+.soulx-stage.soulx-listening {
+  box-shadow:
+    0 18px 50px rgba(0, 0, 0, 0.45),
+    0 0 0 3px rgba(240, 196, 110, 0.55),
+    0 0 34px 6px rgba(240, 196, 110, 0.35);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .soulx-stage {
+    transition: box-shadow 0.6s ease;
+  }
+  .soulx-stage.soulx-listening {
+    animation: soulx-listening-halo 2.8s ease-in-out infinite;
+  }
+  @keyframes soulx-listening-halo {
+    0%,
+    100% {
+      box-shadow:
+        0 18px 50px rgba(0, 0, 0, 0.45),
+        0 0 0 3px rgba(240, 196, 110, 0.45),
+        0 0 26px 4px rgba(240, 196, 110, 0.25);
+    }
+    50% {
+      box-shadow:
+        0 18px 50px rgba(0, 0, 0, 0.45),
+        0 0 0 3px rgba(240, 196, 110, 0.7),
+        0 0 42px 10px rgba(240, 196, 110, 0.42);
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .soulx-stage.soulx-listening {
+    animation: none;
+  }
+}
 .soulx-stage:fullscreen {
   max-height: none;
   border-radius: 0;

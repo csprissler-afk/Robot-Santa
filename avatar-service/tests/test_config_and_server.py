@@ -36,13 +36,15 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(flash["model_type"], "lite")
         self.assertEqual(flash["cond_image_path"], "assets/santa_reference.jpg")
         self.assertTrue(os.path.isfile(os.path.join(ROOT, flash["cond_image_path"])))
+        self.assertEqual(flash["idle_noise_amplitude"], 0.005)
 
     def test_pipeline_handlers(self):
         self.assertEqual(self.handlers["SantaBridgeLLM"]["module"], "llm/santa_bridge/llm_handler_santa_bridge")
         self.assertEqual(self.handlers["ElevenLabsTTS"]["module"], "tts/elevenlabs_tts/tts_handler_elevenlabs")
         self.assertEqual(self.handlers["ElevenLabsTTS"]["sample_rate"], 24000)
         self.assertIn("InterruptHandler", self.handlers)
-        self.assertEqual(self.handlers["SileroVad"]["end_delay"], 5000)
+        # ~875 ms (16 kHz samples) so children pausing mid-thought are not cut off.
+        self.assertEqual(self.handlers["SileroVad"]["end_delay"], 14000)
         self.assertEqual(self.handlers["RtcClient"]["connection_ttl"], 360)
         self.assertEqual(self.config["chat_engine"]["concurrent_limit"], 1)
         # No upstream direct-LLM or alternative TTS handler may be active.

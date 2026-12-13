@@ -14,7 +14,7 @@ import {
 } from "../../worker/service";
 import { processJob, maintenance, deleteSession } from "../../worker/jobs";
 import { hash, hmac, stripeEvent, parentCookie, signedMedia, token } from "../../worker/security";
-import { identifyGift, surpriseGift } from "../lib/santa/experience";
+import { identifyGift, surpriseGift, workshopScene } from "../lib/santa/experience";
 import type { Env, Session, Job } from "../../worker/types";
 import * as adapters from "../../worker/providers";
 import { createHmac } from "node:crypto";
@@ -1229,5 +1229,126 @@ describe("authorization and costs", () => {
       turnstile: "ok",
     });
     expect(blocked.status).toBe(503);
+  });
+});
+
+describe("child-free visits and the 8-second end film", () => {
+  it("reserves a visit with no setup (or an empty one) and reports the film scene", async () => {
+    const p = await purchase(6);
+    const cookie = await parentCookie(env, p.id);
+    const created = await call("/sessions", { requestId: "no-setup-request-0000001" }, cookie);
+    expect(created.status).toBe(200);
+    const s = await created.json();
+    expect(JSON.parse(s.setup)).toEqual({
+      name: "",
+      age: "",
+      approvedGift: "",
+      notes: "",
+      language: "en",
+    });
+    const state = await (await call(`/sessions/${s.id}`, undefined, cookie)).json();
+    expect(state.scene).toBe(workshopScene(s.id));
+    expect(["workshop", "sleigh"]).toContain(state.scene);
+    expect(state.silence).toBe(9);
+    // An old client sending an explicit empty object still works.
+    await db.prepare("UPDATE sessions SET status='complete' WHERE id=?").bind(s.id).run();
+    const again = await call(
+      "/sessions",
+      { requestId: "empty-setup-request-00001", setup: {} },
+      cookie,
+    );
+    expect(again.status).toBe(200);
+  });
+  it("defaults to child-paced silence and an 8-second film with a matching video reserve", () => {
+    expect(config.silence).toBe(9);
+    expect(config.videoDuration).toBe(8);
+    expect(config.videoReserve).toBe(64);
+    expect(configSchema.parse({ videoDuration: 5 }).videoDuration).toBe(5);
+    expect(configSchema.parse({ videoDuration: 10 }).videoDuration).toBe(10);
+    for (const bad of [4, 11, 7.5])
+      expect(() => configSchema.parse({ videoDuration: bad })).toThrow();
+    // A worst-case chatty visit (every turn voiced) still has room for the 8 s film.
+    const worstCase =
+      config.maxTurns * (config.conversationReserve + config.voiceReserve) +
+      config.imageReserve +
+      config.videoReserve +
+      config.emailReserve;
+    expect(worstCase).toBeLessThanOrEqual(config.sessionLimitCents);
+  });
+});
+
+describe("per-visit spend cap in the migrated database (8-second film)", () => {
+  const limit = async () =>
+    (await db.prepare("SELECT session_cents FROM limits WHERE id=1").first<{
+      session_cents: number;
+    }>())!.session_cents;
+  it("a fresh migrated DB allows a full 171c visit and rejects anything above 180c", async () => {
+    env.APP_MODE = "live"; // real cents (mock mode reserves 0)
+    expect(await limit()).toBe(180);
+    expect(config.sessionLimitCents).toBe(180);
+    const { session: s } = await session();
+    for (let t = 1; t <= config.maxTurns; t++) {
+      expect(
+        await reserveCost(
+          env,
+          s.id,
+          `${s.id}:conv:${t}`,
+          "conversation",
+          config.conversationReserve,
+        ),
+      ).toBe(true);
+      expect(await reserveCost(env, s.id, `${s.id}:voice:${t}`, "voice", config.voiceReserve)).toBe(
+        true,
+      );
+    }
+    expect(await reserveCost(env, s.id, `${s.id}:image`, "image", config.imageReserve)).toBe(true);
+    expect(await reserveCost(env, s.id, `${s.id}:video`, "video", config.videoReserve)).toBe(true);
+    expect(await reserveCost(env, s.id, `${s.id}:email`, "email", config.emailReserve)).toBe(true);
+    const total = await db
+      .prepare("SELECT SUM(reserved_cents) c FROM costs WHERE session_id=?")
+      .bind(s.id)
+      .first<{ c: number }>();
+    expect(total!.c).toBe(171);
+    // 171 + 10 = 181 > 180: rejected atomically; exactly 180 is still allowed.
+    await expect(reserveCost(env, s.id, `${s.id}:extra`, "voice", 10)).rejects.toThrow(
+      "spending_limit",
+    );
+    expect(await reserveCost(env, s.id, `${s.id}:last`, "voice", 9)).toBe(true);
+    await expect(reserveCost(env, s.id, `${s.id}:over`, "voice", 1)).rejects.toThrow(
+      "spending_limit",
+    );
+  });
+  it("migration 0006 upgrades only the untouched 150c default and preserves admin overrides", async () => {
+    const { readFileSync } = await import("node:fs");
+    const sql = readFileSync("migrations/0006_session_limit_for_8s_video.sql", "utf8");
+    await db.prepare("UPDATE limits SET session_cents=120 WHERE id=1").run();
+    await db.prepare(sql).run();
+    expect(await limit()).toBe(120);
+    await db.prepare("UPDATE limits SET session_cents=300 WHERE id=1").run();
+    await db.prepare(sql).run();
+    expect(await limit()).toBe(300);
+    await db.prepare("UPDATE limits SET session_cents=150 WHERE id=1").run();
+    await db.prepare(sql).run();
+    expect(await limit()).toBe(180);
+  });
+  it("migration 0006 preserves an explicit admin cap of 150c persisted in the configuration", async () => {
+    const { readFileSync } = await import("node:fs");
+    const sql = readFileSync("migrations/0006_session_limit_for_8s_video.sql", "utf8");
+    await db
+      .prepare(
+        "INSERT INTO configuration(id,value) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
+      )
+      .bind(JSON.stringify({ sessionLimitCents: 150, dailyLimitCents: 5000 }))
+      .run();
+    await db.prepare("UPDATE limits SET session_cents=150 WHERE id=1").run();
+    await db.prepare(sql).run();
+    expect(await limit()).toBe(150);
+    // A persisted configuration without sessionLimitCents still gets the new default.
+    await db
+      .prepare("UPDATE configuration SET value=? WHERE id=1")
+      .bind(JSON.stringify({ dailyLimitCents: 5000 }))
+      .run();
+    await db.prepare(sql).run();
+    expect(await limit()).toBe(180);
   });
 });

@@ -30,7 +30,7 @@ default:
         module: vad/silerovad/vad_handler_silero
         speaking_threshold: 0.5
         start_delay: 2048
-        end_delay: 5000 # ~310 ms pause (upstream default) for snappier turn-taking
+        end_delay: 14000 # ~875 ms pause tolerance so children pausing mid-thought are not cut off
         buffer_look_back: 5000
         speech_padding: 512
       SenseVoice:
@@ -60,4 +60,4 @@ default:
         base_seed: 42
         use_face_crop: false
         debug: false
-        idle_noise_amplitude: 0.003
+        idle_noise_amplitude: 0.005 # livelier, expectant idle micro-motion while listening

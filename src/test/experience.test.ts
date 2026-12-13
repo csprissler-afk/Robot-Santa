@@ -5,6 +5,8 @@ import {
   identifyGift,
   surpriseGift,
   workshopPrompt,
+  workshopScene,
+  workshopVideoPrompt,
   FILLERS,
   contribution,
 } from "../lib/santa/experience";
@@ -108,14 +110,74 @@ describe("sanitized gift interpretation", () => {
       expect(workshopPrompt(gift)).toContain(subject);
       expect(gift.visual).toMatch(/friendly/);
     });
-  it("makes requested gifts enormous and varies scenes by visit", () => {
+  it("makes requested gifts magical, elf-carried and varies scenes by visit", () => {
     const gift = identifyGift("a teddy bear", false, true)!;
     const first = workshopPrompt(gift, "visit-one");
     const second = workshopPrompt(gift, "visit-two");
-    expect(first).toContain("size of a house");
+    expect(first).toContain("oversized");
+    expect(first).toContain("a team of elves carries it");
     expect(first).toContain("Small or youthful-looking fantasy elves are welcome");
     expect(first).toContain("Do not depict human children");
     expect(first).not.toBe(second);
+  });
+  it("splits visits deterministically about 50/50 between the workshop and the sleigh", () => {
+    const ids = Array.from({ length: 400 }, (_, i) => i.toString(16).padStart(64, "0"));
+    const scenes = ids.map(workshopScene);
+    expect(ids.map(workshopScene)).toEqual(scenes); // stable per visit
+    const sleigh = scenes.filter((s) => s === "sleigh").length;
+    expect(sleigh).toBeGreaterThan(160);
+    expect(sleigh).toBeLessThan(240);
+    expect(new Set(scenes)).toEqual(new Set(["workshop", "sleigh"]));
+  });
+  const seedFor = (scene: "workshop" | "sleigh") =>
+    Array.from({ length: 50 }, (_, i) => `visit-${i}`).find((id) => workshopScene(id) === scene)!;
+  it("stages the workshop film: bustling elves carry the gift to the centerpiece, then push in", () => {
+    const seed = seedFor("workshop");
+    const gift = identifyGift("a truck", false, true)!;
+    const still = workshopPrompt(gift, seed);
+    const film = workshopVideoPrompt(gift, seed);
+    expect(still).toMatch(/bustling[^.]*North Pole workshop/);
+    expect(still).toContain("centerpiece table");
+    for (const beat of [
+      /elves walk around/,
+      /craft stations/,
+      /brass gears spin/,
+      /toy machinery/,
+      /walk into the center carrying/,
+      /centerpiece table/,
+      /smoothly pushes in, zooming onto the gift/,
+    ])
+      expect(film).toMatch(beat);
+    expect(film).toContain("truck");
+  });
+  it("stages the sleigh film: snowy twilight, reindeer, lanterns, loading the sleigh, then zoom", () => {
+    const seed = seedFor("sleigh");
+    const gift = identifyGift("a dinosaur", false, true)!;
+    const still = workshopPrompt(gift, seed);
+    const film = workshopVideoPrompt(gift, seed);
+    expect(still).toMatch(/snowy North Pole twilight/);
+    expect(still).toContain("red-and-gold sleigh");
+    for (const beat of [
+      /snow falls/,
+      /reindeer in harness/,
+      /lanterns/,
+      /red-and-gold sleigh/,
+      /load it into the sleigh/,
+      /zooms in onto the gift resting in the sleigh/,
+    ])
+      expect(film).toMatch(beat);
+  });
+  it("keeps the film prompt child-safe, uses a wrapped parcel for surprises, and drops camera limits", () => {
+    for (const seed of [seedFor("workshop"), seedFor("sleigh")]) {
+      const film = workshopVideoPrompt(surpriseGift(), seed);
+      expect(film).toContain("wrapped surprise parcel");
+      expect(film).toContain("Do not depict human children");
+      expect(film).toMatch(/No names, personal details, text or lettering/);
+      expect(film).toMatch(/wholesome/);
+      expect(film).not.toMatch(/fixed camera|subtle|same scene throughout/i);
+    }
+    const injected = identifyGift("I want a red dragon. My name is PRIVATE_NAME", true)!;
+    expect(workshopVideoPrompt(injected, "x")).not.toContain("PRIVATE_NAME");
   });
   it("accepts an explicit unfamiliar wish outside the opening question", () =>
     expect(identifyGift("I would like a marble run for Christmas")?.description).toBe(

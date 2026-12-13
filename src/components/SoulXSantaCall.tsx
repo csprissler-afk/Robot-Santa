@@ -287,7 +287,17 @@ export function SoulXSantaCall({
   return (
     <div className="parent-app soulx-call">
       <main>
-        <div className={transitioning ? "soulx-stage soulx-fading" : "soulx-stage"} ref={stage}>
+        <div
+          className={
+            transitioning
+              ? "soulx-stage soulx-fading"
+              : connected && state === "listening"
+                ? "soulx-stage soulx-listening"
+                : "soulx-stage"
+          }
+          data-santa-state={state}
+          ref={stage}
+        >
           <video
             ref={video}
             className={hasVideo ? "soulx-video live" : "soulx-video"}

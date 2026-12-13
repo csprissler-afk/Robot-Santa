@@ -471,3 +471,37 @@ it("restores full video volume when a call starts", async () => {
   });
   expect(el.volume).toBe(1);
 });
+
+it("shows a warm golden listening halo only while Santa is listening", async () => {
+  const { attempts, view } = await liveCall();
+  const stageEl = () => view.container.querySelector(".soulx-stage")!;
+  await act(async () => {
+    attempts[0]!.options.events.onState?.("listening");
+  });
+  expect(stageEl().classList.contains("soulx-listening")).toBe(true);
+  await act(async () => {
+    attempts[0]!.options.events.onState?.("speaking");
+  });
+  expect(stageEl().classList.contains("soulx-listening")).toBe(false);
+  await act(async () => {
+    attempts[0]!.options.events.onState?.("listening");
+    attempts[0]!.options.events.onHandoff?.({ done: true, readyForWorkshop: true, speak: true });
+  });
+  // The curtain replaces the halo during the workshop fade.
+  expect(stageEl().classList.contains("soulx-listening")).toBe(false);
+  expect(stageEl().classList.contains("soulx-fading")).toBe(true);
+});
+
+it("animates the listening halo only when motion is welcome", async () => {
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync("src/commercial.css", "utf8").replace(/\r\n/g, "\n");
+  expect(css).toMatch(/\.soulx-stage\.soulx-listening \{\n\s+box-shadow:/);
+  const reduce = css.match(
+    /@media \(prefers-reduced-motion: reduce\) \{\n\s+\.soulx-stage\.soulx-listening \{\n\s+animation: none;/,
+  );
+  expect(reduce).not.toBeNull();
+  const animated = css.indexOf("animation: soulx-listening-halo");
+  const motionBlock = css.lastIndexOf("@media (prefers-reduced-motion: no-preference)", animated);
+  expect(animated).toBeGreaterThan(motionBlock);
+  expect(motionBlock).toBeGreaterThan(-1);
+});

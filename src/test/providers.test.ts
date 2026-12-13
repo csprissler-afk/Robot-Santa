@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { providers, stagingQuickTestAllowed } from "../../worker/providers";
+import { providers, SAFETY, stagingQuickTestAllowed } from "../../worker/providers";
 import { launchBlockers, serviceReadiness } from "../../worker/readiness";
 import { configSchema } from "../../worker/config";
 import { identifyGift } from "../lib/santa/experience";
@@ -16,6 +16,69 @@ const env = {
 } as Env;
 afterEach(() => vi.unstubAllGlobals());
 describe("live provider contracts with intercepted HTTP", () => {
+  it("asks the conversation model for a playful Santa who echoes the child, in 120 tokens", async () => {
+    const fetcher = vi.fn(async () =>
+      Response.json({
+        choices: [{ message: { content: "A truck? That sounds like loads of fun!" } }],
+      }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const live = {
+      ...env,
+      AI_API_KEY: "test-ai-key",
+      AI_BASE_URL: "https://ai.example/v1",
+      AI_MODEL: "gpt-4.1-mini",
+    } as Env;
+    const reply = await providers(live, configSchema.parse({})).conversation(
+      "I want a truck",
+      [],
+      { name: "", age: "", approvedGift: "", notes: "", language: "en" },
+      false,
+      null,
+    );
+    expect(reply.text).toBe("A truck? That sounds like loads of fun!");
+    const body = JSON.parse(
+      (fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body as string,
+    );
+    expect(body.model).toBe("gpt-4.1-mini");
+    expect(body.max_tokens).toBe(120);
+    expect(body.messages[0].content).toContain(SAFETY);
+    expect(SAFETY).toMatch(/echo and name the specific thing the child just said/);
+    expect(SAFETY).toMatch(/puns and wordplay/);
+    expect(SAFETY).toMatch(/North Pole detail/);
+    expect(SAFETY).toMatch(/curious follow-up question/);
+    expect(SAFETY).toMatch(/Never use generic canned praise/);
+    expect(SAFETY).toMatch(/at most two short sentences/);
+    for (const rule of [
+      /Never guarantee or promise gifts/,
+      /request secrets or personal information/,
+      /trusted adult/,
+      /pretend Santa/,
+    ])
+      expect(SAFETY).toMatch(rule);
+  });
+  it("puts safety and privacy ahead of the playful echo style", () => {
+    const first = (re: RegExp) => SAFETY.search(re);
+    expect(SAFETY).toMatch(/SAFETY AND PRIVACY COME FIRST and override every style rule/);
+    // Playful echo, puns and follow-ups apply only to harmless wishes and play.
+    expect(SAFETY).toMatch(/Style, only for normal, harmless wishes and play: .*echo and name/);
+    // Never echo volunteered identifying details.
+    expect(SAFETY).toMatch(
+      /never repeat back, echo or use personal or identifying details a child volunteers \(addresses, phone numbers, school names, full names/,
+    );
+    // Concerning disclosures: no jokes or probing, warm support, trusted adult.
+    expect(SAFETY).toMatch(
+      /concerning, distressing, unsafe or a safety disclosure.*drop all jokes, puns and curious probing immediately, respond warmly, calmly and supportively, and suggest talking to a trusted adult/,
+    );
+    expect(first(/SAFETY AND PRIVACY COME FIRST/)).toBeLessThan(first(/echo and name/));
+    expect(first(/Privacy: never repeat back/)).toBeLessThan(first(/echo and name/));
+    expect(first(/drop all jokes/)).toBeLessThan(first(/puns and wordplay/));
+    expect(SAFETY).not.toMatch(/Always echo/);
+  });
+  it("pins the staging Worker conversation model to gpt-4.1-mini", async () => {
+    const { readFileSync } = await import("node:fs");
+    expect(readFileSync("wrangler.api.jsonc", "utf8")).toMatch(/"AI_MODEL":\s*"gpt-4\.1-mini"/);
+  });
   it("uses the selected ElevenLabs voice and model-appropriate v3 settings", async () => {
     const fetcher = vi.fn(async () => new Response(new Uint8Array([1, 2, 3])));
     vi.stubGlobal("fetch", fetcher);
@@ -38,7 +101,7 @@ describe("live provider contracts with intercepted HTTP", () => {
     const [, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
     expect(JSON.parse(init.body as string).voice_settings.speed).toBe(0.95);
   });
-  it("submits one five-second landscape Runway task using the supplied still", async () => {
+  it("submits one eight-second landscape Runway task using the supplied still", async () => {
     const fetcher = vi.fn(async () => Response.json({ id: "runway-task" }));
     vi.stubGlobal("fetch", fetcher);
     const task = await providers(env, configSchema.parse({})).submitVideo(
@@ -49,7 +112,7 @@ describe("live provider contracts with intercepted HTTP", () => {
     expect(url).toBe("https://api.dev.runwayml.com/v1/image_to_video");
     expect(JSON.parse(init.body as string)).toMatchObject({
       model: "gen4_turbo",
-      duration: 5,
+      duration: 8,
       ratio: "1280:720",
       promptImage: "data:image/png;base64,AQID",
     });
@@ -57,6 +120,9 @@ describe("live provider contracts with intercepted HTTP", () => {
       "Small or youthful-looking fantasy elves are welcome when clearly depicted as elves",
     );
     expect(JSON.parse(init.body as string).promptText).toContain("Do not depict human children");
+    const promptText = JSON.parse(init.body as string).promptText as string;
+    expect(promptText).toMatch(/smoothly (pushes in|zooms in)/);
+    expect(promptText).not.toMatch(/fixed camera|subtle/i);
     expect(init.headers).toMatchObject({ "X-Runway-Version": "2024-11-06" });
     expect(task).toBe("runway-task");
     expect(fetcher).toHaveBeenCalledTimes(1);
@@ -125,6 +191,18 @@ describe("media moderation fail-closed contracts", () => {
             noAudioTrack: true,
           },
         }),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          safe: true,
+          policy: "young-child-safe-v1",
+          coverage: {
+            checkedVisual: true,
+            checkedDurationSeconds: 8,
+            checkedAudio: false,
+            noAudioTrack: true,
+          },
+        }),
       );
     vi.stubGlobal("fetch", fetcher);
     const api = providers(customEnv, configSchema.parse({}));
@@ -132,6 +210,8 @@ describe("media moderation fail-closed contracts", () => {
     expect(await api.moderate(samplePng, "image")).toBe(false);
     expect(await api.moderate(samplePng, "image")).toBe(false);
     // Rejects video when coverage metadata is absent
+    expect(await api.moderate(sampleMp4, "video")).toBe(false);
+    // Rejects a review that only covered 5 s of the 8 s workshop film
     expect(await api.moderate(sampleMp4, "video")).toBe(false);
     // Accepts video when safe, policy matches, and full duration + audio/no-audio coverage are reported
     expect(await api.moderate(sampleMp4, "video")).toBe(true);
@@ -141,7 +221,7 @@ describe("media moderation fail-closed contracts", () => {
     expect(await api.moderate(new Uint8Array([...samplePng, ...new Uint8Array(30)]), "image")).toBe(
       false,
     );
-    expect(fetcher).toHaveBeenCalledTimes(5);
+    expect(fetcher).toHaveBeenCalledTimes(6);
   });
 
   it("reviews still images and multi-frame MP4 videos via Sightengine and fails closed on unsafe frames or missing models", async () => {
@@ -174,22 +254,21 @@ describe("media moderation fail-closed contracts", () => {
       .mockResolvedValueOnce(Response.json({ status: "success", ...unsafeFrame }))
       // 3. Missing model block -> fail closed
       .mockResolvedValueOnce(Response.json({ status: "success", ...missingModelFrame }))
-      // 4. Safe 5-frame video
+      // 4. Safe 8-frame video (one per second of the 8 s film)
       .mockResolvedValueOnce(
-        Response.json({
-          status: "success",
-          data: { frames: [safeFrame, safeFrame, safeFrame, safeFrame, safeFrame] },
-        }),
+        Response.json({ status: "success", data: { frames: Array(8).fill(safeFrame) } }),
       )
       // 5. Video with 1 unsafe frame in the middle -> fail closed
       .mockResolvedValueOnce(
         Response.json({
           status: "success",
-          data: { frames: [safeFrame, safeFrame, unsafeFrame, safeFrame, safeFrame] },
+          data: { frames: [...Array(4).fill(safeFrame), unsafeFrame, ...Array(3).fill(safeFrame)] },
         }),
       )
-      // 6. Video with too few frames -> fail closed
-      .mockResolvedValueOnce(Response.json({ status: "success", data: { frames: [safeFrame] } }))
+      // 6. Video with too few frames (5 s worth for an 8 s film) -> fail closed
+      .mockResolvedValueOnce(
+        Response.json({ status: "success", data: { frames: Array(5).fill(safeFrame) } }),
+      )
       // 7. HTTP 500 -> fail closed
       .mockResolvedValueOnce(new Response("error", { status: 500 }));
     vi.stubGlobal("fetch", fetcher);
