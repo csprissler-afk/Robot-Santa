@@ -193,11 +193,13 @@ class HandlerTTSElevenLabs(HandlerBase):
                     return  # data after the end of an already-final reply
             elif key in context.retired:
                 return  # late data for a superseded, cancelled or finished reply
-            elif inputs.is_last_data and (metadata.get("speak") is False
-                                          or not clean_tts_text(str(text or ""))):
-                # A whole reply with nothing to say (e.g. a duplicate terminal acknowledgment
-                # after late child speech): never supersede or abort what Santa is speaking,
-                # and open no audio stream for it.
+            elif reply is not None and inputs.is_last_data and (
+                    metadata.get("speak") is False or not clean_tts_text(str(text or ""))):
+                # While Santa is speaking, a whole reply with nothing to say (e.g. a duplicate
+                # terminal acknowledgment after late child speech) must never supersede or abort
+                # him: open no audio stream for it. With nothing active it still takes the normal
+                # path below (a silent stream finished with an end frame), so the
+                # CLIENT_PLAYBACK lifecycle completes and the microphone is re-enabled.
                 context.retired.append(key)
                 return
             else:

@@ -27,7 +27,7 @@ default:
       # Half-duplex: upstream Silero pauses the mic while Santa's playback is active (echo-safe
       # for children on speakers). Interrupting Santa is the parent's "Stop Santa" button.
       SileroVad:
-        module: vad/silerovad/vad_handler_silero
+        module: vad/santa_silero/vad_handler_santa_silero # upstream Silero + 300 ms echo holdoff
         speaking_threshold: 0.5
         start_delay: 2048
         end_delay: 14000 # ~875 ms pause tolerance so children pausing mid-thought are not cut off

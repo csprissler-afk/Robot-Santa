@@ -357,6 +357,10 @@ def main():  # pragma: no cover - requires the GPU image
     from asr.santa_sensevoice.asr_handler_santa_sensevoice import harden_upstream_module
     harden_upstream_module()
 
+    # Keep Santa's voice in step with his lips: drop stale WebRTC audio backlog (av_sync.py).
+    import av_sync
+    av_sync.install()
+
     args = argparse.Namespace(
         config=os.environ.get("OPEN_AVATAR_CHAT_CONFIG", DEFAULT_CONFIG),
         env="default", host=None, port=None,

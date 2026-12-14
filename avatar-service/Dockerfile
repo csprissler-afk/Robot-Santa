@@ -56,9 +56,11 @@ RUN python3.11 -m ensurepip --upgrade && \
 COPY handlers/llm/santa_bridge/ /opt/oac/src/handlers/llm/santa_bridge/
 COPY handlers/tts/elevenlabs_tts/ /opt/oac/src/handlers/tts/elevenlabs_tts/
 COPY handlers/asr/santa_sensevoice/ /opt/oac/src/handlers/asr/santa_sensevoice/
+COPY handlers/vad/santa_silero/ /opt/oac/src/handlers/vad/santa_silero/
 COPY config/santa_soulx_openavatar.yaml /opt/oac/config/santa_soulx_openavatar.yaml
 COPY assets/santa_reference.jpg /opt/oac/assets/santa_reference.jpg
 COPY server.py /opt/oac/server.py
+COPY av_sync.py /opt/oac/av_sync.py
 COPY scripts/start-runpod.sh /opt/oac/start-runpod.sh
 RUN chmod +x /opt/oac/start-runpod.sh && useradd --create-home --uid 1000 santa && \
     mkdir -p /workspace/models && chown -R santa:santa /opt/oac /workspace

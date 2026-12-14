@@ -66,6 +66,8 @@ class ChatDataType(enum.Enum):
     AVATAR_TEXT = "avatar_text"
     AVATAR_AUDIO = "avatar_audio"
     CLIENT_PLAYBACK = "client_playback"
+    MIC_AUDIO = "mic_audio"
+    HUMAN_AUDIO = "human_audio"
 
 
 SignalFilterRule = namedtuple("SignalFilter", ["signal_type", "source_type", "stream_type"],
@@ -354,6 +356,119 @@ def make_fake_sensevoice_module(name="asr.sensevoice.asr_handler_sensevoice"):
     return mod
 
 
+def make_fake_silero_module(name="vad.silerovad.vad_handler_silero"):
+    """Faithful copy of the upstream 0.6.0 Silero behaviour that matters here (see
+    vad_handler_silero.py): handle() drops microphone audio while input is disabled UNLESS the
+    VAD is in POST_END (:434), POST_END audio can trigger a reconnection that cancels the
+    previous human stream and forces input_enabled=True (:558), and on_signal() flips
+    input_enabled on CLIENT_PLAYBACK STREAM_BEGIN / STREAM_END / STREAM_CANCEL (:600-604).
+    The context carries the same reset fields as upstream's HumanAudioVADContext."""
+    mod = types.ModuleType(name)
+    mod.__file__ = os.path.join(ROOT, "_upstream_silero", "vad_handler_silero.py")
+
+    class SpeakingStatus(enum.Enum):
+        PRE_START = enum.auto()
+        START = enum.auto()
+        END = enum.auto()
+        POST_END = enum.auto()
+
+    class _Slices:
+        def __init__(self):
+            self.pending = []
+
+        def flush(self):
+            self.pending.clear()
+
+    class HumanAudioVADContext(CommonModuleContext):
+        def __init__(self, session_id):
+            super().__init__(session_id)
+            self.input_enabled = True
+            self.speaking_status = SpeakingStatus.END
+            self.slice_context = _Slices()
+            self.audio_history = []
+            self.speech_length = 0
+            self.silence_length = 0
+            self.model_state = None
+            self.post_end_counter = 0
+            self.post_end_speech_counter = 0
+            self.last_stream_end_time = None
+            self.previous_stream_audio = []
+            self.previous_stream_id = None
+            self.current_stream_audio = []
+            self.post_end_speech_audio = []
+            self.accumulated_speech_audio = []
+            self.candidate_end_received = False
+            self.heard = 0
+            self.reconnects = []
+
+        def reset_model(self):
+            self.model_state = "zeros"
+
+        def reset(self):
+            self.audio_history.clear()
+            self.speech_length = 0
+            self.silence_length = 0
+            self.slice_context.flush()
+            self.candidate_end_received = False
+            self.post_end_counter = 0
+            self.current_stream_audio.clear()
+
+        def reset_reconnect_state(self):
+            self.post_end_counter = 0
+            self.post_end_speech_counter = 0
+            self.last_stream_end_time = None
+            self.previous_stream_audio.clear()
+            self.previous_stream_id = None
+            self.current_stream_audio.clear()
+            self.post_end_speech_audio.clear()
+            self.accumulated_speech_audio.clear()
+
+    class HandlerAudioVAD(HandlerBase, abc.ABC):
+        def get_handler_info(self):
+            return HandlerBaseInfo()
+
+        def load(self, engine_config, handler_config=None):
+            self.model_path = os.path.join(self.handler_root, "silero_vad", "src", "silero_vad",
+                                           "data", "silero_vad.onnx")
+
+        def create_context(self, session_context, handler_config=None):
+            return HumanAudioVADContext(session_context.session_info.session_id)
+
+        def start_context(self, session_context, handler_context):
+            pass
+
+        def get_handler_detail(self, session_context, context):
+            return HandlerDetail()
+
+        def handle(self, context, inputs, output_definitions):
+            if not context.input_enabled and context.speaking_status != SpeakingStatus.POST_END:
+                return
+            context.heard += 1
+            if context.speaking_status == SpeakingStatus.POST_END and getattr(inputs, "speech", False):
+                # Upstream _handle_reconnection: cancel the finished human stream, resend the
+                # accumulated audio and force the microphone back on.
+                context.reconnects.append((context.previous_stream_id,
+                                           list(context.accumulated_speech_audio)))
+                context.input_enabled = True
+                context.speaking_status = SpeakingStatus.START
+
+        def on_signal(self, context, signal):
+            is_playback = (signal.related_stream is not None
+                           and signal.related_stream.data_type == ChatDataType.CLIENT_PLAYBACK)
+            if is_playback and signal.type in (ChatSignalType.STREAM_END, ChatSignalType.STREAM_CANCEL):
+                context.input_enabled = True
+            elif is_playback and signal.type == ChatSignalType.STREAM_BEGIN:
+                context.input_enabled = False
+
+        def destroy_context(self, context):
+            pass
+
+    mod.SpeakingStatus = SpeakingStatus
+    mod.HumanAudioVADContext = HumanAudioVADContext
+    mod.HandlerAudioVAD = HandlerAudioVAD
+    return mod
+
+
 def install():
     """Register stub modules (idempotent) and the handler directories on sys.path."""
     _module("loguru", logger=LOGGER)
@@ -378,8 +493,11 @@ def install():
         fake = make_fake_sensevoice_module()
         _module("asr.sensevoice.asr_handler_sensevoice", ASRContext=fake.ASRContext,
                 HandlerASR=fake.HandlerASR)
+    if "vad.silerovad.vad_handler_silero" not in sys.modules:
+        fake_vad = make_fake_silero_module()
+        sys.modules["vad.silerovad.vad_handler_silero"] = fake_vad
     for rel in ("handlers/llm/santa_bridge", "handlers/tts/elevenlabs_tts",
-                "handlers/asr/santa_sensevoice", ""):
+                "handlers/asr/santa_sensevoice", "handlers/vad/santa_silero", ""):
         path = os.path.join(ROOT, rel) if rel else ROOT
         if path not in sys.path:
             sys.path.insert(0, path)

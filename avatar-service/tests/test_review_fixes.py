@@ -202,6 +202,20 @@ class TTSRaceTests(TTSFixture):
         self.assertEqual(len(finishes), 1)
         self.assertGreater(len(self.submitted()), 1, "closing audio was emitted")
 
+    def test_silent_final_with_nothing_active_still_completes_the_playback_lifecycle(self):
+        # Upstream Silero pauses the mic after the child speaks and only resumes on a
+        # CLIENT_PLAYBACK end, which FlashHead raises when an AVATAR_AUDIO stream ends. A silent
+        # reply with nothing active (e.g. noise-only speech) must still open + finish a stream.
+        for metadata, text in (({"speak": False}, ""), ({"speak": True}, "  ")):
+            with self.subTest(metadata=metadata):
+                self.setUp()
+                self.feed(self.a, text, last=True, metadata=metadata)
+                self.assertEqual(len(self.audio_streamer().streams), 1)
+                finishes = [s for s in self.submitted() if s["finish"]]
+                self.assertEqual(len(finishes), 1)
+                self.assertEqual(self.responses, [], "nothing to synthesize")
+                self.assertIsNone(self.context.active)
+
     def test_cancel_closes_a_blocked_read_immediately(self):
         self.feed(self.a, "a long reply", last=True)
         self.assertTrue(wait_for(lambda: len(self.responses) == 1))

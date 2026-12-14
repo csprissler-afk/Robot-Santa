@@ -71,13 +71,16 @@ AVATAR="$SANTA_DIR/avatar-service"
 mkdir -p "$OAC_DIR/src/handlers/llm/santa_bridge" \
          "$OAC_DIR/src/handlers/tts/elevenlabs_tts" \
          "$OAC_DIR/src/handlers/asr/santa_sensevoice" \
+         "$OAC_DIR/src/handlers/vad/santa_silero" \
          "$OAC_DIR/assets"
 cp -r "$AVATAR/handlers/llm/santa_bridge/." "$OAC_DIR/src/handlers/llm/santa_bridge/"
 cp -r "$AVATAR/handlers/tts/elevenlabs_tts/." "$OAC_DIR/src/handlers/tts/elevenlabs_tts/"
 cp -r "$AVATAR/handlers/asr/santa_sensevoice/." "$OAC_DIR/src/handlers/asr/santa_sensevoice/"
+cp -r "$AVATAR/handlers/vad/santa_silero/." "$OAC_DIR/src/handlers/vad/santa_silero/"
 cp "$AVATAR/config/santa_soulx_openavatar.yaml" "$OAC_DIR/config/santa_soulx_openavatar.yaml"
 cp "$AVATAR/assets/santa_reference.jpg" "$OAC_DIR/assets/santa_reference.jpg"
 cp "$AVATAR/server.py" "$OAC_DIR/server.py"
+cp "$AVATAR/av_sync.py" "$OAC_DIR/av_sync.py"
 cp "$AVATAR/scripts/start-runpod.sh" "$OAC_DIR/start-runpod.sh"
 chmod +x "$OAC_DIR/start-runpod.sh"
 
